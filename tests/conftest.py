@@ -64,7 +64,7 @@ sources:
       - name: Главная страница
         url: https://bg-24.com/
     adapter_type: bg24_homepage
-    language: bg
+    language: ru
     enabled: false
     min_interval_minutes: 30
     inclusion_rules:

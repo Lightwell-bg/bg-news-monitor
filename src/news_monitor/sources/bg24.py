@@ -1,5 +1,9 @@
 """Adapter for the BG24 homepage and its article pages.
 
+BG24 is a Russian-language WordPress site: articles live at single-segment
+slugs (``/<slug>/``), while categories, authors, archives and pagination are
+nested or numeric paths.
+
 The adapter never performs a network call: the pipeline supplies the HTML, so
 every test runs on local fixtures.
 """
@@ -82,6 +86,8 @@ class Bg24HomepageAdapter:
 
         Category, tag, author and pagination links are dropped even when their
         slug looks like an article, so a listing page never becomes a candidate.
+        Only single-segment article slugs are kept; a title found on a repeated
+        link replaces an empty one (image links come before title links).
         """
         tree = parse_html(html)
         base = section_url or self.base_url
@@ -92,6 +98,7 @@ class Bg24HomepageAdapter:
                 continue
 
             seen: set[str] = set()
+            positions: dict[str, int] = {}
             items: list[ListingItem] = []
             for anchor in container.css("a[href]"):
                 href = (anchor.attributes.get("href") or "").strip()
@@ -106,12 +113,20 @@ class Bg24HomepageAdapter:
                 path = urlsplit(absolute).path
                 if is_listing_path(path) or not looks_like_article_path(path):
                     continue
+                # Articles live at a single-segment slug; categories are nested.
+                if "/" in path.strip("/"):
+                    continue
+                title = normalize_text(anchor.text())
                 if absolute in seen:
+                    # An image link precedes the title link: fill the empty title.
+                    if title:
+                        position = positions[absolute]
+                        if not items[position].title:
+                            items[position] = ListingItem(url=absolute, title=title)
                     continue
                 seen.add(absolute)
-                items.append(
-                    ListingItem(url=absolute, title=normalize_text(anchor.text()))
-                )
+                positions[absolute] = len(items)
+                items.append(ListingItem(url=absolute, title=title))
             if items:
                 return items
         return []

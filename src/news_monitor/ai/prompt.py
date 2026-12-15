@@ -31,9 +31,29 @@ def _topic_line(label: str, topics: list[str]) -> str:
     return f"{label}: {', '.join(topics)}\n"
 
 
+#: Letters that exist in Russian but never in Bulgarian.
+_RUSSIAN_ONLY_LETTERS = frozenset("ыэё")
+_LANGUAGE_NAMES = {"ru": "русский", "bg": "болгарский"}
+
+_RU_INSTRUCTION = (
+    "Оригинал уже написан на русском языке, поэтому не переиспользуй его "
+    "предложения: перескажи кратко своими словами "
+    "(код отклоняет черновик, если он содержит более 20 слов подряд из источника).\n"
+)
+_BG_INSTRUCTION = "Переведи оригинал на русский язык и перескажи его.\n"
+
+
+def detect_language(text: str, default: str) -> str:
+    """Return ``"ru"`` when the text has at least two of ы/э/ё, else ``default``."""
+    hits = sum(1 for char in (text or "").lower() if char in _RUSSIAN_ONLY_LETTERS)
+    return "ru" if hits >= 2 else default
+
+
 def build_user_prompt(article: ArticleContent, source: SourceConfig) -> str:
     """Build the user message describing one article and the source rules."""
     body = normalize_text(article.body)[:MAX_BODY_CHARS]
+    language = detect_language(f"{article.title} {body}", source.language)
+    instruction = {"ru": _RU_INSTRUCTION, "bg": _BG_INSTRUCTION}.get(language, "")
     published = (
         article.published_at.isoformat() if article.published_at else "неизвестно"
     )
@@ -43,6 +63,8 @@ def build_user_prompt(article: ArticleContent, source: SourceConfig) -> str:
         f"Время публикации: {published}\n",
         _topic_line("Интересные темы", source.inclusion_rules.topics),
         _topic_line("Нежелательные темы", source.exclusion_rules.topics),
+        f"Язык оригинала: {_LANGUAGE_NAMES.get(language, language)}\n",
+        instruction,
         f"\nЗаголовок оригинала: {normalize_text(article.title)}\n",
         f"\nТекст статьи:\n{body}\n",
         "\nОцени важность новости для русскоязычной аудитории в Болгарии ",

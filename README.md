@@ -12,7 +12,7 @@ Russian version: [README_RU.md](README_RU.md). Quick start by steps (in Russian)
 2. An adapter parses the listing page and finds article links.
 3. The link is normalized; a repeat by normalized URL or by content hash gets the `DUPLICATE` status.
 4. Deterministic rules drop service sections, too-short and too-old items **before** the AI is called.
-5. OpenRouter returns an assessment and a Russian draft; the answer is validated with a Pydantic schema.
+5. OpenRouter returns an assessment and a Russian draft; the answer is validated with a Pydantic schema. Bulgarian-language sources are translated and retold; Russian-language sources (BG24) are retold, not translated.
 6. Code guards reject a draft that copies the article verbatim or contains numbers absent from the source.
 7. The candidate goes to the administrators as a private card. After «Approve» the news is scheduled (`SCHEDULED`, random 5–N minutes); after «Publish now», or when the time comes, it becomes `APPROVED`, and only then does the code post it to the channel.
 
@@ -21,7 +21,7 @@ Supported sources (homepage adapters):
 | Source | Site | State in `config/sources.yaml` |
 | --- | --- | --- |
 | **Flagman** | https://www.flagman.bg/ | enabled |
-| **BG24** | https://bg-24.com/ | disabled, can be enabled from Telegram |
+| **BG24** | https://bg-24.com/ | Russian-language source, enabled |
 | **Burgas24** | https://www.burgas24.bg/ | enabled, polled every 30 minutes |
 
 The Burgas24 adapter takes only articles of the form `/novini/<rubric>/<title>-<number>` on the `burgas24.bg` domain from the homepage; classifieds, videos, topics, per-day archives, sport, the directory and the network's partner sites are skipped. A page without a title or article text is not processed.
