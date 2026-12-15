@@ -16,6 +16,7 @@ from news_monitor.telegram.card import (
     build_keyboard,
     build_moderator_keyboard,
     render_admin_card,
+    render_wait_line,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,11 +90,13 @@ class AdminCardSender:
             if self._settings is not None
             else None
         )
+        # Settings are read now, so the line matches the current switch.
+        wait_line = render_wait_line(item, self._settings)
         admin_text = render_admin_card(
-            item, role=ROLE_ADMIN, delay_max_minutes=delay_max
+            item, role=ROLE_ADMIN, delay_max_minutes=delay_max, wait_line=wait_line
         )
         moderator_text = render_admin_card(
-            item, role=ROLE_MODERATOR, delay_max_minutes=delay_max
+            item, role=ROLE_MODERATOR, delay_max_minutes=delay_max, wait_line=wait_line
         )
         admin_keyboard = build_keyboard(item, delay_max_minutes=delay_max)
         moderator_keyboard = build_moderator_keyboard(item, delay_max_minutes=delay_max)
@@ -163,6 +166,7 @@ class AdminCardSender:
                 latest,
                 status_line=status_line,
                 delay_max=delay_max,
+                settings=self._settings,
             )
         except Exception as exc:  # noqa: BLE001 - the cards are delivered either way
             logger.warning(

@@ -75,8 +75,8 @@ def test_settings_view_when_off(panel) -> None:
     labels = [text for text, _ in _buttons(reply.keyboard)]
     assert "🤖 Включить автопубликацию" in labels
     assert "⏸ Выключить автопубликацию" not in labels
-    assert "🤖 Авто-порог 90 · строже" in labels
-    assert "🤖 Авто-порог 80 · больше авто-постов" in labels
+    assert "🤖 Авто-порог 90 · больше ждёт вас" in labels
+    assert "🤖 Авто-порог 80 · больше уходит само" in labels
     assert "✏️ Ввести авто-порог вручную" in labels
 
 

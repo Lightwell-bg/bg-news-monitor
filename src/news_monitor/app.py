@@ -295,6 +295,7 @@ def register_publication_job(application: Application) -> None:
             repository=application.repository,
             access=application.access,
             delay_max=application.moderation.publish_delay_max_minutes,
+            settings=application.moderation.settings,
         )
 
     application.scheduler.add_publication_job(publish_due_job)

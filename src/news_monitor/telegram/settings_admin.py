@@ -128,6 +128,42 @@ def _effective_auto(threshold: int, auto_threshold: int) -> int:
     return max(threshold, auto_threshold)
 
 
+def _score_range(low: int, high: int) -> str:
+    """«70–84», or a single number when the band has one value."""
+    return str(low) if low == high else f"{low}–{high}"
+
+
+def render_score_scale(
+    *, threshold: int, auto_enabled: bool, auto_threshold: int
+) -> list[str]:
+    """Plain-language "what happens with a news item by its score" lines (HTML)."""
+    top = MAX_IMPORTANCE_THRESHOLD
+    effective = _effective_auto(threshold, auto_threshold)
+    lines = ["📊 <b>Что происходит с новостью по оценке ИИ (0–100):</b>"]
+    if threshold > 0:
+        lines.append(
+            f"• {_score_range(0, threshold - 1)} — отбрасывается, вы её не видите"
+        )
+    if not auto_enabled:
+        lines.append(
+            f"• {_score_range(threshold, top)} — приходит карточка и ждёт вашего "
+            "«Одобрить» (автопубликация выключена)"
+        )
+        return lines
+    if effective > threshold:
+        lines.append(
+            f"• {_score_range(threshold, effective - 1)} — приходит карточка и "
+            "ждёт вашего «Одобрить»"
+        )
+    lines.append(f"• {_score_range(effective, top)} — уходит в канал сама 🤖")
+    if effective == threshold:
+        lines.append(
+            "Средней зоны нет: каждая новость, которой пришла бы карточка, "
+            "уходит в канал сама."
+        )
+    return lines
+
+
 def render_auto_publish_section(
     *, threshold: int, delay_max: int, auto_enabled: bool, auto_threshold: int
 ) -> list[str]:
@@ -138,13 +174,10 @@ def render_auto_publish_section(
         "🤖 <b>Автопубликация без модерации</b>",
         f"Сейчас: <b>{state}</b>. Авто-порог: <b>{auto_threshold}</b> "
         f"(можно от {MIN_IMPORTANCE_THRESHOLD} до {MAX_IMPORTANCE_THRESHOLD}).",
-        "Когда включена, новость с оценкой не ниже авто-порога уходит в канал "
-        f"сама, без «Одобрить», через случайное время от {MIN_PUBLISH_DELAY_MINUTES} "
-        f"до {delay_max} мин. Карточка всё равно приходит, и до публикации "
-        "её можно остановить кнопкой «Отменить» или выпустить сразу кнопкой "
-        "«Опубликовать сейчас».",
-        "Новости с оценкой между обычным порогом и авто-порогом, как и раньше, "
-        "ждут вашего решения.",
+        "Новость, ушедшая сама, выходит в канал через случайное время от "
+        f"{MIN_PUBLISH_DELAY_MINUTES} до {delay_max} мин. Нажимать ничего не нужно: "
+        "карточка с пометкой 🤖 приходит только для информации, «Отменить» "
+        "нужна лишь чтобы остановить публикацию.",
     ]
     if auto_threshold < threshold:
         lines.append(
@@ -160,6 +193,13 @@ def render_auto_publish_confirm(
 ) -> str:
     """The screen asking the administrator to confirm switching auto-publish on."""
     effective = _effective_auto(threshold, auto_threshold)
+    if effective > threshold:
+        band = (
+            f"Новости с оценкой {_score_range(threshold, effective - 1)} "
+            "по-прежнему будут ждать «Одобрить»."
+        )
+    else:
+        band = "Средней зоны не будет: каждая новость с карточкой уйдёт сама."
     return "\n".join(
         [
             "🤖 <b>Включить автопубликацию?</b>",
@@ -169,7 +209,7 @@ def render_auto_publish_confirm(
             f"от {MIN_PUBLISH_DELAY_MINUTES} до {delay_max} мин.",
             "Карточка по-прежнему придёт администраторам и модераторам: до "
             "публикации её можно остановить кнопкой «Отменить».",
-            "Новости с оценкой ниже этого значения по-прежнему ждут одобрения.",
+            band,
             "",
             "Выключить автопубликацию можно в любой момент в «⚙️ Настройки».",
         ]
@@ -223,23 +263,24 @@ def render_settings(
         auto_enabled=auto_enabled,
         auto_threshold=auto_threshold,
     )
+    scale = render_score_scale(
+        threshold=threshold, auto_enabled=auto_enabled, auto_threshold=auto_threshold
+    )
     return "\n".join(
         [
             "⚙️ <b>Настройки</b>",
             "",
+            *scale,
+            "",
             f"🎯 <b>Порог важности: {threshold}</b> "
             f"(можно от {MIN_IMPORTANCE_THRESHOLD} до {MAX_IMPORTANCE_THRESHOLD})",
-            "ИИ оценивает каждую новость от 0 до 100. Карточка приходит на "
-            "модерацию, только если оценка не ниже порога.",
-            "• Порог выше — карточек меньше, зато только самые важные.",
-            "• Порог ниже — карточек больше, среди них больше мелочей.",
+            "Карточка приходит, только если оценка не ниже порога. "
+            "Выше порог — карточек меньше, ниже — больше мелочей.",
             "",
             f"⏱ <b>Задержка публикации: от {MIN_PUBLISH_DELAY_MINUTES} "
             f"до {delay_max} мин</b>",
             "После «Одобрить» новость выходит в канал в случайный момент "
             "внутри этого окна. «Сразу» публикует без ожидания.",
-            "• Максимум больше — публикации растянуты по времени.",
-            "• Максимум меньше — новости выходят быстрее.",
             "",
             *auto_lines,
             "",
@@ -302,14 +343,17 @@ def settings_keyboard(
         if offset < 0:
             auto_lower.append(
                 _button(
-                    f"🤖 Авто-порог {target} · больше авто-постов",
+                    f"🤖 Авто-порог {target} · больше уходит само",
                     ACTION_AUTO_THRESHOLD,
                     target,
                 )
             )
         else:
             auto_higher.append(
-                _button(f"🤖 Авто-порог {target} · строже", ACTION_AUTO_THRESHOLD, target)
+                _button(f"🤖 Авто-порог {target} · больше ждёт вас",
+                    ACTION_AUTO_THRESHOLD,
+                    target,
+                )
             )
     lower: list[InlineKeyboardButton | None] = []
     higher: list[InlineKeyboardButton | None] = []

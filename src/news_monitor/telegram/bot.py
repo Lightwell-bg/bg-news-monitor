@@ -38,6 +38,7 @@ from news_monitor.telegram.card import (
     parse_callback_data,
     render_admin_card,
     render_decision_line,
+    render_wait_line,
 )
 from news_monitor.telegram.filters import AdminOnly, CanModerate
 from news_monitor.telegram.moderation import ActionOutcome, ActionResult, ModerationService
@@ -140,6 +141,7 @@ async def refresh_item_cards(
     *,
     status_line: str | None = None,
     delay_max: int | None = None,
+    settings: object | None = None,
 ) -> list[tuple[int, int]]:
     """Edit every delivered copy of an item's card and return the copies.
 
@@ -154,6 +156,8 @@ async def refresh_item_cards(
     else:
         copies = []
 
+    # Read the thresholds now, not at call time of an older snapshot.
+    wait_line = render_wait_line(item, settings)
     for chat_id, message_id in copies:
         # Reserve the real status line length so card + status line always fits.
         reserve = (
@@ -166,6 +170,7 @@ async def refresh_item_cards(
             role=_role_of(chat_id, access),
             delay_max_minutes=delay_max,
             reserve=reserve,
+            wait_line=wait_line,
         )
         if status_line:
             text = f"{text}\n\n{status_line}"
@@ -247,6 +252,7 @@ async def refresh_cards_from_repository(
         item,
         status_line=status_line,
         delay_max=service.publish_delay_max_minutes,
+        settings=service.settings,
     )
 
 
@@ -330,6 +336,7 @@ async def handle_moderation_callback(
                 item,
                 status_line=status_line,
                 delay_max=delay_max,
+                settings=service.settings,
             )
         keyboard = _keyboard_for_chat(user_id, item, service.access, delay_max)
 
@@ -348,6 +355,7 @@ async def handle_moderation_callback(
             item,
             role=_role_of(user_id, service.access),
             delay_max_minutes=service.publish_delay_max_minutes,
+            wait_line=render_wait_line(item, service.settings),
         )
         if status_line:
             text = f"{text}\n\n{status_line}"
@@ -383,6 +391,7 @@ async def refresh_cards_after_publication(
     repository: NewsRepository | None = None,
     access: AccessControl | None = None,
     delay_max: int | None = None,
+    settings: object | None = None,
 ) -> None:
     """Update every copy of the card of each item the scheduler has just processed.
 
@@ -403,6 +412,7 @@ async def refresh_cards_after_publication(
                 item,
                 status_line=status_line,
                 delay_max=delay_max,
+                settings=settings,
             )
         except Exception as exc:  # noqa: BLE001 - a failed lookup must not stop the job
             logger.warning("cannot refresh card %s: %s", item.id, type(exc).__name__)

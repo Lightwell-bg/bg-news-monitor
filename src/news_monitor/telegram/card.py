@@ -274,24 +274,53 @@ def render_card_legend(
     return "\n".join(["<b>Что значат кнопки</b>", *lines])
 
 
+def render_wait_line(item: NewsItem, settings: object | None) -> str:
+    """The "waits for your decision" line of a pending card, or an empty string.
+
+    Shown only while auto-publish is on and the item is still pending with an
+    importance below the effective auto threshold. ``settings`` is read at call
+    time, so the line always reflects the current switch and thresholds. Only
+    numbers are put into the text.
+    """
+    if settings is None or item.importance is None:
+        return ""
+    if item.status_enum not in (NewsStatus.CANDIDATE, NewsStatus.AWAITING_APPROVAL):
+        return ""
+    if not bool(getattr(settings, "auto_publish_enabled", False)):
+        return ""
+    effective = max(
+        int(getattr(settings, "auto_publish_threshold", 0)),
+        int(getattr(settings, "importance_threshold", 0)),
+    )
+    score = int(item.importance)
+    if score >= effective:
+        return ""
+    return (
+        f"⏳ Ждёт вашего решения: оценка {score}, "
+        f"для автопубликации нужна {effective}+"
+    )
+
+
 def render_admin_card(
     item: NewsItem,
     *,
     role: str | None = None,
     delay_max_minutes: int | None = None,
     reserve: int = STATUS_LINE_RESERVE,
+    wait_line: str = "",
 ) -> str:
     """Render the private moderation card in Telegram HTML.
 
     With a ``role`` the card ends with a short legend of its buttons. The legend
     is dropped when it would not leave ``reserve`` characters for the status
     line the bot appends under the card; if even the bare card does not fit,
-    only the draft shown in the card is shortened.
+    only the draft shown in the card is shortened. ``wait_line`` is part of the
+    body, so it is inside the same budget.
     """
     budget = TELEGRAM_MESSAGE_LIMIT - max(reserve, 0)
-    card = _render_card_body(item)
+    card = _render_card_body(item, wait_line=wait_line)
     if _visible_length(card) > budget:
-        card = _fit_card_body(item, budget)
+        card = _fit_card_body(item, budget, wait_line)
     legend = render_card_legend(item, role, delay_max_minutes)
     if not legend:
         return card
@@ -301,7 +330,7 @@ def render_admin_card(
     return full
 
 
-def _fit_card_body(item: NewsItem, budget: int) -> str:
+def _fit_card_body(item: NewsItem, budget: int, wait_line: str = "") -> str:
     """Shorten only the draft shown in the card so the body fits ``budget``.
 
     The stored draft and the channel post are untouched. The note that the
@@ -312,11 +341,11 @@ def _fit_card_body(item: NewsItem, budget: int) -> str:
     note = ""
     if item.url and _visible_length(_render_post(item, draft)) <= TELEGRAM_MESSAGE_LIMIT:
         note = "(текст сокращён в карточке, в канал уйдёт полностью)"
-    best = _render_card_body(item, _shorten("", 0), note)
+    best = _render_card_body(item, _shorten("", 0), note, wait_line)
     low, high = 0, len(draft)
     while low <= high:
         mid = (low + high) // 2
-        candidate = _render_card_body(item, _shorten(draft, mid), note)
+        candidate = _render_card_body(item, _shorten(draft, mid), note, wait_line)
         if _visible_length(candidate) <= budget:
             best = candidate
             low = mid + 1
@@ -326,13 +355,15 @@ def _fit_card_body(item: NewsItem, budget: int) -> str:
 
 
 def _render_card_body(
-    item: NewsItem, draft: str | None = None, note: str = ""
+    item: NewsItem, draft: str | None = None, note: str = "", wait_line: str = ""
 ) -> str:
     lines = [
         f"<b>{escape(item.source_name or item.source_id)}</b> · {escape(_format_time(item))}",
         f"Оценка важности: <b>{item.importance if item.importance is not None else '—'}</b>/100 "
         "(ИИ: насколько новость важна для русскоязычных в Болгарии)",
     ]
+    if wait_line:
+        lines.append(wait_line)
     if item.ai_reason:
         lines.append(f"Почему такая оценка: {escape(item.ai_reason)}")
     lines.append("")

@@ -165,6 +165,11 @@ class ModerationService:
         """The current longest approval delay, as the running settings hold it."""
         return int(self._settings.publish_delay_max_minutes)
 
+    @property
+    def settings(self) -> Settings:
+        """The running settings, read fresh by card rendering."""
+        return self._settings
+
     def is_authorized(self, user_id: int | None) -> bool:
         """Administrators and assigned moderators may press moderation buttons."""
         return self._access.can_moderate(user_id)
