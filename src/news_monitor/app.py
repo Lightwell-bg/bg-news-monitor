@@ -25,10 +25,12 @@ from news_monitor.storage.db import create_engine, create_session_factory, init_
 from news_monitor.storage.models import NewsItem, NewsStatus
 from news_monitor.storage.repository import NewsRepository
 from news_monitor.telegram.bot import (
+    auto_publish_item,
     create_bot,
     create_dispatcher,
     refresh_cards_after_publication,
     register_admin_commands,
+    return_auto_items_to_moderation,
 )
 from news_monitor.telegram.access import AccessControl
 from news_monitor.telegram.moderation import ModerationService
@@ -75,6 +77,17 @@ class Application:
             assessor=self.assessor,
             card_sender=self.card_sender,
             settings=self.settings,
+            auto_publisher=self.auto_publish,
+        )
+
+    async def auto_publish(self, item_id: int) -> bool:
+        """Auto-schedule an item and refresh its cards (used by the pipelines)."""
+        return await auto_publish_item(self.moderation, self.bot, item_id)
+
+    async def return_auto_items(self, admin_id: int | None, admin_name: str = "") -> int:
+        """Send auto-scheduled items back to moderation (auto-publish switched off)."""
+        return await return_auto_items_to_moderation(
+            self.moderation, self.bot, admin_id=admin_id, admin_name=admin_name
         )
 
     def reload_sources(self) -> ApplyResult:
@@ -236,6 +249,7 @@ async def build_application(settings: Settings | None = None) -> Application:
         store=runtime_store,
         pending=pending_inputs,
         checker=application.scheduler.run_sources_now,
+        auto_returner=application.return_auto_items,
     )
     application.main_menu = MainMenuService(
         settings=settings,
@@ -276,7 +290,11 @@ def register_publication_job(application: Application) -> None:
     async def publish_due_job() -> None:
         results = await application.moderation.publish_due()
         await refresh_cards_after_publication(
-            application.bot, results, repository=application.repository
+            application.bot,
+            results,
+            repository=application.repository,
+            access=application.access,
+            delay_max=application.moderation.publish_delay_max_minutes,
         )
 
     application.scheduler.add_publication_job(publish_due_job)

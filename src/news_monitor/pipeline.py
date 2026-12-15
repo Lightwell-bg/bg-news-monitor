@@ -7,6 +7,7 @@ administrator; the channel is reachable only through ModerationService.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -26,6 +27,24 @@ from news_monitor.telegram.sender import AdminCardSender
 logger = logging.getLogger(__name__)
 
 
+#: Schedules an item without moderation; True when this call scheduled it.
+AutoPublisher = Callable[[int], Awaitable[bool]]
+
+
+def effective_auto_publish_threshold(settings: Settings) -> int:
+    """The score an item needs to skip moderation: never below the normal threshold."""
+    return max(
+        int(settings.auto_publish_threshold), int(settings.importance_threshold)
+    )
+
+
+def auto_publish_applies(settings: Settings, importance: int) -> bool:
+    """True when auto-publish is on and ``importance`` reaches its threshold."""
+    return bool(settings.auto_publish_enabled) and importance >= (
+        effective_auto_publish_threshold(settings)
+    )
+
+
 @dataclass
 class RunReport:
     """Counters describing one scheduled run of a source."""
@@ -42,6 +61,7 @@ class RunReport:
     fetch_failures: int = 0
     guard_failures: int = 0
     below_threshold: int = 0
+    auto_scheduled: int = 0
     errors: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
@@ -59,6 +79,7 @@ class RunReport:
             "fetch_failures": self.fetch_failures,
             "guard_failures": self.guard_failures,
             "below_threshold": self.below_threshold,
+            "auto_scheduled": self.auto_scheduled,
         }
 
 
@@ -75,7 +96,9 @@ class NewsPipeline:
         assessor: AIAssessor,
         card_sender: AdminCardSender,
         settings: Settings,
+        auto_publisher: AutoPublisher | None = None,
     ) -> None:
+        self._auto_publisher = auto_publisher
         self._source = source
         self._adapter = adapter
         self._fetcher = fetcher
@@ -212,9 +235,31 @@ class NewsPipeline:
         )
         report.candidates += 1
 
-        delivered = await self._card_sender.send_card(candidate)
-        if delivered is not None:
-            report.cards_sent += 1
+        delivery = await self._card_sender.deliver_card(candidate)
+        if delivery.item is None:
+            return  # no card reached anybody: never auto-publish unseen news
+        report.cards_sent += 1
+        if self._auto_publisher is None or not auto_publish_applies(
+            self._settings, assessment.importance
+        ):
+            return
+        if not delivery.admin_reached:
+            # Moderators cannot cancel an auto-scheduled item: keep it for a human.
+            logger.warning(
+                "item %s not auto-published: the card did not reach any administrator",
+                item.id,
+            )
+            return
+        try:
+            scheduled = await self._auto_publisher(item.id)
+        except Exception:  # noqa: BLE001 - the card stays for manual moderation
+            logger.exception("auto-publish failed for item %s", item.id)
+            return
+        if scheduled:
+            report.auto_scheduled += 1
+            logger.info(
+                "item %s auto-scheduled (importance %s)", item.id, assessment.importance
+            )
 
     async def fetch_article(self, url: str) -> ArticleContent | None:
         """Fetch and parse one article page."""

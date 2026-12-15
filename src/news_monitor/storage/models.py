@@ -220,6 +220,11 @@ EVENT_APPROVE = "approve"
 EVENT_PUBLISH_NOW = "publish_now"
 EVENT_REJECT = "reject"
 EVENT_CANCEL = "cancel"
+#: Scheduled by the system without pre-moderation (fits String(16)).
+EVENT_AUTO_APPROVE = "auto_approve"
+#: Actor id and display name the system uses for automatic decisions.
+AUTO_ACTOR_ID = 0
+AUTO_ACTOR_NAME = "Автопубликация"
 
 
 class ModerationEvent(Base):

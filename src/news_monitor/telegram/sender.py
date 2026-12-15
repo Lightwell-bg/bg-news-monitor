@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from news_monitor.config.settings import Settings
@@ -26,6 +27,14 @@ class MessageSender(Protocol):
 
     async def send_message(self, chat_id: object, text: str, **kwargs: object) -> object:
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class CardDelivery:
+    """Result of a card fan-out: the stored item and whether an admin got a copy."""
+
+    item: NewsItem | None
+    admin_reached: bool
 
 
 class AdminCardSender:
@@ -63,9 +72,17 @@ class AdminCardSender:
         recipient that cannot be reached is skipped. Returns None only when no
         copy was delivered.
         """
+        return (await self.deliver_card(item)).item
+
+    async def deliver_card(self, item: NewsItem) -> CardDelivery:
+        """Like ``send_card`` but also reports whether an administrator got a copy.
+
+        Moderators cannot cancel or publish an auto-scheduled item, so
+        auto-publish needs at least one administrator to have seen the card.
+        """
         if not self._admin_ids:
             logger.error("no administrator configured, card for item %s not sent", item.id)
-            return None
+            return CardDelivery(item=None, admin_reached=False)
 
         delay_max = (
             int(self._settings.publish_delay_max_minutes)
@@ -82,6 +99,7 @@ class AdminCardSender:
         moderator_keyboard = build_moderator_keyboard(item, delay_max_minutes=delay_max)
 
         delivered: NewsItem | None = None
+        admin_reached = False
         for chat_id in self._recipients():
             is_admin = chat_id in self._admin_ids
             keyboard = admin_keyboard if is_admin else moderator_keyboard
@@ -103,6 +121,8 @@ class AdminCardSender:
             message_id = getattr(message, "message_id", None)
             if message_id is None:  # pragma: no cover - defensive
                 continue
+            if is_admin:
+                admin_reached = True
             if delivered is None:
                 delivered = await self._repository.mark_awaiting_approval(
                     item.id, chat_id=chat_id, message_id=int(message_id)
@@ -113,7 +133,7 @@ class AdminCardSender:
             logger.error("card for item %s could not be delivered", item.id)
         else:
             await self._refresh_if_decided(item.id, delay_max)
-        return delivered
+        return CardDelivery(item=delivered, admin_reached=admin_reached)
 
     async def _refresh_if_decided(self, item_id: int, delay_max: int | None) -> None:
         """Fix copies that went out with buttons after a decision was already made.

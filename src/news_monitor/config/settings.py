@@ -70,6 +70,10 @@ class Settings(BaseSettings):
 
     check_interval_minutes: int = Field(default=20, ge=1)
     importance_threshold: int = Field(default=70, ge=0, le=100)
+    # One global switch: news scoring at least max(auto threshold, importance
+    # threshold) is scheduled without pre-moderation (admins can still cancel).
+    auto_publish_enabled: bool = Field(default=False)
+    auto_publish_threshold: int = Field(default=85, ge=0, le=100)
     publish_delay_max_minutes: int = Field(default=60, ge=5, le=1440)
     daily_report_time: str = Field(default="09:00")
     database_url: str = Field(default="sqlite+aiosqlite:///./data/news.db")

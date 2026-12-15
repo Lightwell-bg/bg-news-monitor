@@ -17,6 +17,7 @@ from aiogram.types import (
 from news_monitor.config.settings import Settings
 from news_monitor.storage.models import (
     EVENT_APPROVE,
+    EVENT_AUTO_APPROVE,
     EVENT_CANCEL,
     EVENT_PUBLISH_NOW,
     EVENT_REJECT,
@@ -53,17 +54,28 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "AdminOnly",
     "CanModerate",
+    "auto_publish_item",
     "build_router",
     "create_bot",
     "create_dispatcher",
     "handle_moderation_callback",
     "refresh_cards_after_publication",
+    "refresh_cards_from_repository",
     "refresh_item_cards",
+    "return_auto_items_to_moderation",
 ]
 
 #: Item statuses in which a logged decision is still the current truth.
 _EVENT_STATUSES: dict[str, frozenset[NewsStatus]] = {
     EVENT_APPROVE: frozenset(
+        {
+            NewsStatus.SCHEDULED,
+            NewsStatus.APPROVED,
+            NewsStatus.PUBLISHED,
+            NewsStatus.PUBLICATION_FAILED,
+        }
+    ),
+    EVENT_AUTO_APPROVE: frozenset(
         {
             NewsStatus.SCHEDULED,
             NewsStatus.APPROVED,
@@ -184,6 +196,90 @@ async def refresh_item_cards(
     return copies
 
 
+async def auto_publish_item(
+    service: ModerationService, bot: Bot | None, item_id: int
+) -> bool:
+    """Auto-schedule an item and refresh its delivered cards.
+
+    Returns True only when this call scheduled it; a human decision that won
+    the race leaves the item untouched and returns False. A failed card
+    refresh is logged and never undoes the scheduling.
+    """
+    result = await service.auto_schedule(item_id)
+    if result.outcome is not ActionOutcome.SCHEDULED or result.item is None:
+        return False
+    if bot is not None:
+        try:
+            await refresh_cards_from_repository(service, bot, item_id)
+        except Exception as exc:  # noqa: BLE001 - the item is already scheduled
+            logger.warning(
+                "cannot refresh cards of auto-scheduled item %s: %s",
+                item_id,
+                type(exc).__name__,
+            )
+    return True
+
+
+async def refresh_cards_from_repository(
+    service: ModerationService,
+    bot: Bot,
+    item_id: int,
+    *,
+    status_line: str | None = None,
+) -> None:
+    """Refresh the cards of an item from its CURRENT stored state.
+
+    The item is re-read right before rendering, so a human decision taken
+    meanwhile is never overwritten by an older snapshot. Without an explicit
+    ``status_line`` the line is derived from the latest logged decision.
+    """
+    item = await service.repository.get(item_id)
+    if item is None:
+        return
+    if status_line is None:
+        status_line = _decision_status_line(
+            item, await service.repository.latest_event(item.id)
+        )
+    await refresh_item_cards(
+        bot,
+        service.access,
+        service.repository,
+        item,
+        status_line=status_line,
+        delay_max=service.publish_delay_max_minutes,
+    )
+
+
+async def return_auto_items_to_moderation(
+    service: ModerationService,
+    bot: Bot | None,
+    *,
+    admin_id: int | None,
+    admin_name: str = "",
+) -> int:
+    """Move every auto-scheduled item back to moderation and refresh its cards.
+
+    Called when an administrator switches auto-publish off. Returns how many
+    items were returned; a failed card refresh is logged and never undoes it.
+    """
+    results = await service.return_auto_scheduled(
+        user_id=admin_id if admin_id is not None else 0, user_name=admin_name
+    )
+    if bot is not None:
+        for result in results:
+            if result.item is None:
+                continue
+            try:
+                await refresh_cards_from_repository(service, bot, result.item.id)
+            except Exception as exc:  # noqa: BLE001 - the item is already returned
+                logger.warning(
+                    "cannot refresh cards of returned item %s: %s",
+                    result.item.id,
+                    type(exc).__name__,
+                )
+    return len(results)
+
+
 async def handle_moderation_callback(
     callback: CallbackQuery, service: ModerationService, bot: Bot | None = None
 ) -> None:
@@ -276,6 +372,7 @@ _PUBLICATION_STATUS_LINES: dict[ActionOutcome, str] = {
     ActionOutcome.PUBLISHED: "✅ Опубликовано по расписанию",
     ActionOutcome.PUBLISHED_DRY_RUN: "Черновой режим: не отправлено",
     ActionOutcome.PUBLICATION_FAILED: "⚠️ Публикация не удалась",
+    ActionOutcome.UNSCHEDULED: "↩️ Автопубликация выключена: новость снова ждёт решения",
 }
 
 
@@ -284,6 +381,8 @@ async def refresh_cards_after_publication(
     results: list[ActionResult],
     *,
     repository: NewsRepository | None = None,
+    access: AccessControl | None = None,
+    delay_max: int | None = None,
 ) -> None:
     """Update every copy of the card of each item the scheduler has just processed.
 
@@ -298,7 +397,12 @@ async def refresh_cards_after_publication(
             continue
         try:
             await refresh_item_cards(
-                bot, None, repository, item, status_line=status_line
+                bot,
+                access,
+                repository,
+                item,
+                status_line=status_line,
+                delay_max=delay_max,
             )
         except Exception as exc:  # noqa: BLE001 - a failed lookup must not stop the job
             logger.warning("cannot refresh card %s: %s", item.id, type(exc).__name__)

@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -361,31 +361,76 @@ class NewsRepository:
         )
 
     async def cancel_schedule(
-        self, item_id: int, *, event: DecisionEvent | None = None
+        self,
+        item_id: int,
+        *,
+        event: DecisionEvent | None = None,
+        only_decided_by: int | None = None,
     ) -> bool:
-        """Move SCHEDULED back to AWAITING_APPROVAL exactly once."""
-        return await self._conditional_update(
-            item_id,
-            expected=NewsStatus.SCHEDULED,
-            target=NewsStatus.AWAITING_APPROVAL,
-            values={"scheduled_at": None, "decided_by": None},
-            event=event,
-        )
+        """Move SCHEDULED back to AWAITING_APPROVAL exactly once.
 
-    async def claim_due(self, now: datetime, *, limit: int = 10) -> list[int]:
+        With ``only_decided_by`` the update applies only to an item scheduled by
+        that actor, so a human re-approval made meanwhile is never undone.
+        """
+        if only_decided_by is None:
+            return await self._conditional_update(
+                item_id,
+                expected=NewsStatus.SCHEDULED,
+                target=NewsStatus.AWAITING_APPROVAL,
+                values={"scheduled_at": None, "decided_by": None},
+                event=event,
+            )
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(NewsItem)
+                .where(
+                    NewsItem.id == item_id,
+                    NewsItem.status == NewsStatus.SCHEDULED.value,
+                    NewsItem.decided_by == only_decided_by,
+                )
+                .values(
+                    status=NewsStatus.AWAITING_APPROVAL.value,
+                    scheduled_at=None,
+                    decided_by=None,
+                    updated_at=utcnow(),
+                )
+            )
+            won = bool(result.rowcount)
+            if won and event is not None:
+                self._add_event(session, item_id, event)
+            await session.commit()
+            return won
+
+    async def claim_due(
+        self,
+        now: datetime,
+        *,
+        limit: int = 10,
+        exclude_decided_by: int | None = None,
+    ) -> list[int]:
         """Atomically claim scheduled items whose time has come.
 
         Each due item is moved SCHEDULED -> APPROVED by a conditional UPDATE;
         only the ids this call actually won are returned, so two claimers (or a
         claim and a publish-now press) can never both publish the same item.
+        ``exclude_decided_by`` leaves items scheduled by that actor unclaimed.
         """
         moment = as_utc(now)
+        extra = []
+        if exclude_decided_by is not None:
+            extra.append(
+                or_(
+                    NewsItem.decided_by.is_(None),
+                    NewsItem.decided_by != exclude_decided_by,
+                )
+            )
         async with self._session_factory() as session:
             result = await session.execute(
                 select(NewsItem.id)
                 .where(
                     NewsItem.status == NewsStatus.SCHEDULED.value,
                     NewsItem.scheduled_at <= moment,
+                    *extra,
                 )
                 .order_by(NewsItem.scheduled_at)
                 .limit(limit)
@@ -401,6 +446,7 @@ class NewsRepository:
                         NewsItem.id == item_id,
                         NewsItem.status == NewsStatus.SCHEDULED.value,
                         NewsItem.scheduled_at <= moment,
+                        *extra,
                     )
                     .values(
                         status=NewsStatus.APPROVED.value,

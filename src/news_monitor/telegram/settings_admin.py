@@ -1,7 +1,8 @@
 """The «Настройки» screen of the Telegram administration panel.
 
-Exactly one value is shown and editable here: the importance threshold used by
-the pipeline to decide whether a news item deserves an administrator card.
+Shown and editable here: the importance threshold used by the pipeline to decide
+whether a news item deserves an administrator card, the publication delay and
+the auto-publish switch with its own threshold.
 
 Nothing else from the environment is read, rendered or written: tokens, keys,
 chat identifiers and model names never reach this screen. The new value is
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -67,6 +68,15 @@ ACTION_DELAY = "dl"
 ACTION_DELAY_INPUT = "dlin"
 ACTION_CANCEL = "cxl"
 ACTION_CHECK = "chk"
+#: Auto-publish: ask for confirmation, confirm, switch off, set/ask the threshold.
+ACTION_AUTO_ASK = "aua"
+ACTION_AUTO_ON = "auy"
+ACTION_AUTO_OFF = "auo"
+ACTION_AUTO_THRESHOLD = "aut"
+ACTION_AUTO_THRESHOLD_INPUT = "autin"
+
+#: How long the "enable auto-publish" confirmation button stays valid, in seconds.
+AUTO_CONFIRM_TTL_SECONDS = 600
 
 #: Global pause between two manual checks of all sources, in seconds.
 CHECK_COOLDOWN_SECONDS = 120.0
@@ -78,7 +88,14 @@ NO_SOURCES_MESSAGE = (
 #: Kinds of step-by-step input owned by this panel.
 INPUT_THRESHOLD = "threshold"
 INPUT_DELAY = "delay"
-SETTINGS_INPUT_KINDS: frozenset[str] = frozenset({INPUT_THRESHOLD, INPUT_DELAY})
+INPUT_AUTO_THRESHOLD = "auto_threshold"
+SETTINGS_INPUT_KINDS: frozenset[str] = frozenset(
+    {INPUT_THRESHOLD, INPUT_DELAY, INPUT_AUTO_THRESHOLD}
+)
+#: Callback actions that keep an awaited input alive (they start one).
+_INPUT_ACTIONS = frozenset(
+    {ACTION_THRESHOLD_INPUT, ACTION_DELAY_INPUT, ACTION_AUTO_THRESHOLD_INPUT}
+)
 
 #: Offsets offered as buttons around the current threshold.
 THRESHOLD_STEPS: tuple[int, ...] = (-10, -5, 5, 10)
@@ -106,8 +123,106 @@ def _button(text: str, action: str, *parts: object) -> InlineKeyboardButton | No
     return button(CALLBACK_PREFIX, text, action, *parts)
 
 
-def render_settings(threshold: int, delay_max: int) -> str:
-    """Render the settings screen with the threshold and the publication delay."""
+def _effective_auto(threshold: int, auto_threshold: int) -> int:
+    """The score an auto-published news needs: never below the card threshold."""
+    return max(threshold, auto_threshold)
+
+
+def render_auto_publish_section(
+    *, threshold: int, delay_max: int, auto_enabled: bool, auto_threshold: int
+) -> list[str]:
+    """The «Автопубликация» block of the settings screen, as lines of HTML."""
+    effective = _effective_auto(threshold, auto_threshold)
+    state = "включена" if auto_enabled else "выключена"
+    lines = [
+        "🤖 <b>Автопубликация без модерации</b>",
+        f"Сейчас: <b>{state}</b>. Авто-порог: <b>{auto_threshold}</b> "
+        f"(можно от {MIN_IMPORTANCE_THRESHOLD} до {MAX_IMPORTANCE_THRESHOLD}).",
+        "Когда включена, новость с оценкой не ниже авто-порога уходит в канал "
+        f"сама, без «Одобрить», через случайное время от {MIN_PUBLISH_DELAY_MINUTES} "
+        f"до {delay_max} мин. Карточка всё равно приходит, и до публикации "
+        "её можно остановить кнопкой «Отменить» или выпустить сразу кнопкой "
+        "«Опубликовать сейчас».",
+        "Новости с оценкой между обычным порогом и авто-порогом, как и раньше, "
+        "ждут вашего решения.",
+    ]
+    if auto_threshold < threshold:
+        lines.append(
+            f"⚠️ Авто-порог ({auto_threshold}) ниже обычного порога важности "
+            f"({threshold}), поэтому действует обычный: сама выходит новость "
+            f"с оценкой {effective} и выше."
+        )
+    return lines
+
+
+def render_auto_publish_confirm(
+    *, threshold: int, delay_max: int, auto_threshold: int
+) -> str:
+    """The screen asking the administrator to confirm switching auto-publish on."""
+    effective = _effective_auto(threshold, auto_threshold)
+    return "\n".join(
+        [
+            "🤖 <b>Включить автопубликацию?</b>",
+            "",
+            f"После включения новости с оценкой <b>{effective}</b> и выше будут "
+            "выходить в канал сами, без вашего «Одобрить», через случайное время "
+            f"от {MIN_PUBLISH_DELAY_MINUTES} до {delay_max} мин.",
+            "Карточка по-прежнему придёт администраторам и модераторам: до "
+            "публикации её можно остановить кнопкой «Отменить».",
+            "Новости с оценкой ниже этого значения по-прежнему ждут одобрения.",
+            "",
+            "Выключить автопубликацию можно в любой момент в «⚙️ Настройки».",
+        ]
+    )
+
+
+def render_auto_threshold_prompt(auto_threshold: int) -> str:
+    """Render the step-by-step question about the auto-publish threshold."""
+    return "\n".join(
+        [
+            "⚙️ <b>Настройки</b>",
+            "",
+            f"🤖 Сейчас авто-порог: <b>{auto_threshold}</b>. Чем он выше, тем "
+            "меньше новостей выходит без модерации.",
+            f"Отправьте новый авто-порог — число от {MIN_IMPORTANCE_THRESHOLD} до "
+            f"{MAX_IMPORTANCE_THRESHOLD} одним сообщением. Например: 85",
+        ]
+    )
+
+
+def auto_confirm_keyboard(issued_at: int | None = None) -> InlineKeyboardMarkup:
+    """Yes / cancel buttons of the auto-publish confirmation.
+
+    The "yes" button carries the issue time (unix seconds), so an old copy of
+    the screen cannot switch auto-publish on later.
+    """
+    yes = (
+        _button("✅ Да, включить", ACTION_AUTO_ON, issued_at)
+        if issued_at is not None
+        else _button("✅ Да, включить", ACTION_AUTO_ON)
+    )
+    return keyboard_of(
+        [
+            yes,
+            _button("✖️ Отмена", ACTION_OPEN),
+        ]
+    )
+
+
+def render_settings(
+    threshold: int,
+    delay_max: int,
+    *,
+    auto_enabled: bool = False,
+    auto_threshold: int = 85,
+) -> str:
+    """Render the settings screen with the thresholds and the publication delay."""
+    auto_lines = render_auto_publish_section(
+        threshold=threshold,
+        delay_max=delay_max,
+        auto_enabled=auto_enabled,
+        auto_threshold=auto_threshold,
+    )
     return "\n".join(
         [
             "⚙️ <b>Настройки</b>",
@@ -125,6 +240,8 @@ def render_settings(threshold: int, delay_max: int) -> str:
             "внутри этого окна. «Сразу» публикует без ожидания.",
             "• Максимум больше — публикации растянуты по времени.",
             "• Максимум меньше — новости выходят быстрее.",
+            "",
+            *auto_lines,
             "",
             "Нажмите на кнопку со значением, чтобы применить его сразу.",
         ]
@@ -160,8 +277,40 @@ def render_threshold_prompt(threshold: int) -> str:
     )
 
 
-def settings_keyboard(threshold: int, delay_max: int) -> InlineKeyboardMarkup:
-    """Buttons that change the threshold and the delay without typing anything."""
+def settings_keyboard(
+    threshold: int,
+    delay_max: int,
+    *,
+    auto_enabled: bool = False,
+    auto_threshold: int = 85,
+) -> InlineKeyboardMarkup:
+    """Buttons that change the thresholds and the delay without typing anything."""
+    auto_toggle = (
+        _button("⏸ Выключить автопубликацию", ACTION_AUTO_OFF)
+        if auto_enabled
+        else _button("🤖 Включить автопубликацию", ACTION_AUTO_ASK)
+    )
+    auto_lower: list[InlineKeyboardButton | None] = []
+    auto_higher: list[InlineKeyboardButton | None] = []
+    for offset in THRESHOLD_STEPS:
+        target = min(
+            MAX_IMPORTANCE_THRESHOLD,
+            max(MIN_IMPORTANCE_THRESHOLD, auto_threshold + offset),
+        )
+        if target == auto_threshold:
+            continue
+        if offset < 0:
+            auto_lower.append(
+                _button(
+                    f"🤖 Авто-порог {target} · больше авто-постов",
+                    ACTION_AUTO_THRESHOLD,
+                    target,
+                )
+            )
+        else:
+            auto_higher.append(
+                _button(f"🤖 Авто-порог {target} · строже", ACTION_AUTO_THRESHOLD, target)
+            )
     lower: list[InlineKeyboardButton | None] = []
     higher: list[InlineKeyboardButton | None] = []
     for offset in THRESHOLD_STEPS:
@@ -192,6 +341,10 @@ def settings_keyboard(threshold: int, delay_max: int) -> InlineKeyboardMarkup:
         delay_lower,
         delay_higher,
         [_button("✏️ Ввести задержку вручную", ACTION_DELAY_INPUT)],
+        [auto_toggle],
+        *([item] for item in auto_lower),
+        *([item] for item in auto_higher),
+        [_button("✏️ Ввести авто-порог вручную", ACTION_AUTO_THRESHOLD_INPUT)],
         [button(MODERATORS_PREFIX, "👥 Модераторы", MODERATORS_OPEN_ACTION)],
         [
             menu_button(),
@@ -216,12 +369,16 @@ class SettingsAdminService:
         pending: PendingInputStore | None = None,
         checker: Callable[[], int] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
+        auto_returner: Callable[[int | None, str], Awaitable[int]] | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
         self._pending = pending if pending is not None else PendingInputStore()
         self._checker = checker
         self._clock = clock
+        self._wall_clock = wall_clock
+        self._auto_returner = auto_returner
         self._last_check: float | None = None
 
     @property
@@ -281,13 +438,36 @@ class SettingsAdminService:
         if parsed is None:
             return invalid_button_reply()
         action, parts = parsed
-        if action not in {ACTION_THRESHOLD_INPUT, ACTION_DELAY_INPUT}:
+        if action not in _INPUT_ACTIONS:
             self._pending.clear(user_id)
         try:
             return self._run_callback(action, parts, user_id)
         except RuntimeSettingsError as error:
             message = str(error)[:NOTICE_LIMIT]
             return AdminReply(notice=message, alert=True)
+
+    async def execute_callback_async(
+        self, *, data: str | None, user_id: int | None, user_name: str = ""
+    ) -> AdminReply:
+        """Like ``execute_callback``, plus the async follow-up of switching off.
+
+        When this press switched auto-publish off, every auto-scheduled item is
+        returned to moderation and the reply says how many.
+        """
+        was_on = self.auto_enabled
+        reply = self.execute_callback(data=data, user_id=user_id)
+        if not was_on or self.auto_enabled or self._auto_returner is None:
+            return reply
+        try:
+            count = await self._auto_returner(user_id, user_name)
+        except Exception:  # noqa: BLE001 - the switch is saved; publish_due guards the rest
+            logger.exception("cannot return auto-scheduled items to moderation")
+            return reply
+        if count <= 0:
+            return reply
+        return self._screen(
+            f"Автопубликация выключена. Возвращено на модерацию: {count}."
+        )
 
     def _run_callback(
         self, action: str, parts: tuple[str, ...], user_id: int | None
@@ -318,6 +498,21 @@ class SettingsAdminService:
                 keyboard=cancel_keyboard(),
                 notice="Жду число: отправьте его сообщением.",
             )
+        if action == ACTION_AUTO_THRESHOLD_INPUT:
+            self._pending.start(user_id, INPUT_AUTO_THRESHOLD)
+            return AdminReply(
+                text=render_auto_threshold_prompt(self.auto_threshold),
+                keyboard=cancel_keyboard(),
+                notice="Жду число: отправьте его сообщением.",
+            )
+        if action == ACTION_AUTO_ASK:
+            return self.ask_auto_publish()
+        if action == ACTION_AUTO_ON:
+            return self.confirm_auto_publish(parts)
+        if action == ACTION_AUTO_OFF:
+            return self.set_auto_publish(False)
+        if action == ACTION_AUTO_THRESHOLD and parts:
+            return self.set_auto_threshold(parts[0])
         if action == ACTION_THRESHOLD and parts:
             return self.set_threshold(parts[0])
         if action == ACTION_DELAY and parts:
@@ -340,6 +535,8 @@ class SettingsAdminService:
         try:
             if pending.kind == INPUT_DELAY:
                 reply = self.set_delay(value)
+            elif pending.kind == INPUT_AUTO_THRESHOLD:
+                reply = self.set_auto_threshold(value)
             else:
                 reply = self.set_threshold(value)
         except RuntimeSettingsError as error:
@@ -364,14 +561,95 @@ class SettingsAdminService:
         """The longest publication delay used by the running process, in minutes."""
         return int(self._settings.publish_delay_max_minutes)
 
+    @property
+    def auto_enabled(self) -> bool:
+        """Whether the running process publishes without moderation right now."""
+        return bool(self._settings.auto_publish_enabled)
+
+    @property
+    def auto_threshold(self) -> int:
+        """The auto-publish threshold used by the running process right now."""
+        return int(self._settings.auto_publish_threshold)
+
+    def _view_kwargs(self) -> dict[str, object]:
+        return {
+            "auto_enabled": self.auto_enabled,
+            "auto_threshold": self.auto_threshold,
+        }
+
+    def _screen(self, notice_text: str = "") -> AdminReply:
+        """The settings screen, optionally followed by a confirmation line."""
+        text = render_settings(self.threshold, self.delay_max, **self._view_kwargs())
+        if notice_text:
+            text = f"{text}\n\n✅ {notice_text}\n{SAVED_MESSAGE}"
+        return AdminReply(
+            text=text,
+            keyboard=settings_keyboard(self.threshold, self.delay_max, **self._view_kwargs()),
+            notice=notice_text,
+        )
+
     def show_settings(self) -> AdminReply:
         """Show the settings screen."""
-        current = self.threshold
-        delay = self.delay_max
+        return self._screen()
+
+    def ask_auto_publish(self, notice: str = "") -> AdminReply:
+        """Ask for confirmation before switching auto-publish on."""
+        if self.auto_enabled:
+            return self.show_settings()
         return AdminReply(
-            text=render_settings(current, delay),
-            keyboard=settings_keyboard(current, delay),
+            text=render_auto_publish_confirm(
+                threshold=self.threshold,
+                delay_max=self.delay_max,
+                auto_threshold=self.auto_threshold,
+            ),
+            keyboard=auto_confirm_keyboard(int(self._wall_clock())),
+            notice=notice,
         )
+
+    def confirm_auto_publish(self, parts: tuple[str, ...]) -> AdminReply:
+        """Switch auto-publish on only for a fresh confirmation button.
+
+        A button without an issue time (old format), from the future or older
+        than ``AUTO_CONFIRM_TTL_SECONDS`` shows the confirmation screen again.
+        """
+        if self.auto_enabled:
+            return self.show_settings()
+        try:
+            issued = int(parts[0]) if parts else None
+        except ValueError:
+            issued = None
+        age = None if issued is None else self._wall_clock() - issued
+        if age is None or age < 0 or age > AUTO_CONFIRM_TTL_SECONDS:
+            return self.ask_auto_publish("Подтвердите заново: кнопка устарела.")
+        return self.set_auto_publish(True)
+
+    def set_auto_publish(self, enabled: bool) -> AdminReply:
+        """Save and apply the auto-publish switch; repeating it changes nothing."""
+        if enabled == self.auto_enabled:
+            return self.show_settings()
+        saved = self._store.save_auto_publish_enabled(enabled)
+        self._settings.auto_publish_enabled = saved
+        logger.info("auto-publish switched %s", "on" if saved else "off")
+        if saved:
+            effective = _effective_auto(self.threshold, self.auto_threshold)
+            change = (
+                f"Автопубликация включена: новости с оценкой {effective} и выше "
+                "будут выходить в канал сами."
+            )
+        else:
+            change = "Автопубликация выключена: новости снова ждут вашего решения."
+        return self._screen(change)
+
+    def set_auto_threshold(self, value: str | int) -> AdminReply:
+        """Validate, save and apply a new auto-publish threshold."""
+        saved = self._store.save_auto_publish_threshold(value)
+        self._settings.auto_publish_threshold = saved
+        logger.info("auto-publish threshold changed to %s", saved)
+        effective = _effective_auto(self.threshold, saved)
+        change = f"Авто-порог теперь {saved}."
+        if saved < self.threshold:
+            change += f" Действует обычный порог: {effective}."
+        return self._screen(change)
 
     def set_threshold(self, value: str | int) -> AdminReply:
         """Validate, save and apply a new importance threshold.
@@ -383,31 +661,19 @@ class SettingsAdminService:
         saved = self._store.save_importance_threshold(number)
         self._settings.importance_threshold = saved
         logger.info("importance threshold changed to %s", saved)
-        delay = self.delay_max
         change = f"Порог важности теперь {saved}: карточки приходят при оценке {saved} и выше."
-        text = f"{render_settings(saved, delay)}\n\n✅ {change}\n{SAVED_MESSAGE}"
-        return AdminReply(
-            text=text,
-            keyboard=settings_keyboard(saved, delay),
-            notice=change,
-        )
+        return self._screen(change)
 
     def set_delay(self, value: str | int) -> AdminReply:
         """Validate, save and apply a new maximum publication delay."""
         saved = self._store.save_publish_delay_max(value)
         self._settings.publish_delay_max_minutes = saved
         logger.info("publication delay maximum changed to %s minutes", saved)
-        threshold = self.threshold
         change = (
             f"Теперь одобренная новость выходит через случайное время "
             f"от {MIN_PUBLISH_DELAY_MINUTES} до {saved} мин."
         )
-        text = f"{render_settings(threshold, saved)}\n\n✅ {change}\n{SAVED_MESSAGE}"
-        return AdminReply(
-            text=text,
-            keyboard=settings_keyboard(threshold, saved),
-            notice=change,
-        )
+        return self._screen(change)
 
     # -------------------------------------------------------------- private
 
@@ -415,6 +681,9 @@ class SettingsAdminService:
         if kind == INPUT_DELAY:
             low, high, unit = MIN_PUBLISH_DELAY_MINUTES, MAX_PUBLISH_DELAY_MINUTES, " минут"
             example = "30"
+        elif kind == INPUT_AUTO_THRESHOLD:
+            low, high, unit = MIN_IMPORTANCE_THRESHOLD, MAX_IMPORTANCE_THRESHOLD, ""
+            example = "85"
         else:
             low, high, unit = MIN_IMPORTANCE_THRESHOLD, MAX_IMPORTANCE_THRESHOLD, ""
             example = "60"
@@ -454,7 +723,10 @@ async def handle_settings_callback(
 ) -> None:
     """Handle one settings button press."""
     user_id = getattr(getattr(callback, "from_user", None), "id", None)
-    reply = service.execute_callback(data=callback.data, user_id=user_id)
+    user_name = getattr(getattr(callback, "from_user", None), "full_name", "") or ""
+    reply = await service.execute_callback_async(
+        data=callback.data, user_id=user_id, user_name=user_name
+    )
     await apply_callback_reply(callback, reply)
 
 
@@ -513,6 +785,11 @@ def build_settings_router(service: SettingsAdminService, settings: Settings) -> 
 
 
 __all__ = [
+    "ACTION_AUTO_ASK",
+    "ACTION_AUTO_OFF",
+    "ACTION_AUTO_ON",
+    "ACTION_AUTO_THRESHOLD",
+    "ACTION_AUTO_THRESHOLD_INPUT",
     "ACTION_CANCEL",
     "ACTION_CHECK",
     "CHECK_COMMANDS",

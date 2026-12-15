@@ -8,7 +8,9 @@ from html import escape, unescape
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from news_monitor.storage.models import (
+    AUTO_ACTOR_ID,
     EVENT_APPROVE,
+    EVENT_AUTO_APPROVE,
     EVENT_CANCEL,
     EVENT_PUBLISH_NOW,
     EVENT_REJECT,
@@ -163,6 +165,13 @@ def build_moderator_keyboard(
     )
 
 
+def is_auto_scheduled(item: NewsItem) -> bool:
+    """True when the item was scheduled by auto-publish, not by a person."""
+    return (
+        item.status_enum is NewsStatus.SCHEDULED and item.decided_by == AUTO_ACTOR_ID
+    )
+
+
 def render_decision_line(event: ModerationEvent, item: NewsItem) -> str:
     """One line under a card naming who decided what (HTML)."""
     name = escape(event.user_name.strip()) if event.user_name else ""
@@ -172,6 +181,11 @@ def render_decision_line(event: ModerationEvent, item: NewsItem) -> str:
         line = f"✅ Одобрил(а): {name}"
         if item.scheduled_at is not None:
             line += f", выйдет в {format_local_time(as_utc(item.scheduled_at))}"
+        return line
+    if event.action == EVENT_AUTO_APPROVE:
+        line = "🤖 Автопубликация"
+        if item.scheduled_at is not None:
+            line += f": выйдет в {format_local_time(as_utc(item.scheduled_at))}"
         return line
     if event.action == EVENT_PUBLISH_NOW:
         return f"⚡ Опубликовал(а) сразу: {name}"
@@ -246,6 +260,13 @@ def render_card_legend(
             "⚡ Опубликовать сейчас — выйдет в канал немедленно.",
             "↩️ Отменить — публикация отменяется, карточка снова ждёт решения "
             "(можно одобрить или отклонить заново).",
+        ]
+        if is_auto_scheduled(item):
+            lines[1] = (
+                "↩️ Отменить — автопубликация отменяется, новость возвращается "
+                "на модерацию (можно одобрить или отклонить заново)."
+            )
+        lines += [
             "🔗 Открыть источник — статья на сайте.",
         ]
     else:
@@ -332,7 +353,10 @@ def _render_card_body(
     if item.status_enum is NewsStatus.SCHEDULED and item.scheduled_at is not None:
         local = format_local_time(as_utc(item.scheduled_at))
         lines.append("")
-        lines.append(f"⏰ Публикация в {local} (София)")
+        if is_auto_scheduled(item):
+            lines.append(f"🤖 Автопубликация: выйдет в канал в {local} (София)")
+        else:
+            lines.append(f"⏰ Публикация в {local} (София)")
     return "\n".join(lines)
 
 

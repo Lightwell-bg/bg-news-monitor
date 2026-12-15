@@ -11,6 +11,7 @@ from typing import Protocol
 
 from news_monitor.storage.models import (
     EVENT_APPROVE,
+    EVENT_AUTO_APPROVE,
     EVENT_CANCEL,
     EVENT_PUBLISH_NOW,
     EVENT_REJECT,
@@ -32,6 +33,7 @@ TITLE_LIMIT = 80
 
 _ICONS: dict[str, str] = {
     EVENT_APPROVE: "✅",
+    EVENT_AUTO_APPROVE: "🤖",
     EVENT_PUBLISH_NOW: "⚡",
     EVENT_REJECT: "❌",
     EVENT_CANCEL: "↩️",
@@ -79,6 +81,8 @@ def _shorten(title: str) -> str:
 def _tally(events: Iterable[ModerationEvent]) -> list[_Tally]:
     tallies: dict[int, _Tally] = {}
     for event in events:
+        if event.action == EVENT_AUTO_APPROVE:
+            continue  # the system is not a moderator; counted on its own line
         entry = tallies.setdefault(event.user_id, _Tally(user_id=event.user_id))
         if event.user_name.strip():
             entry.name = event.user_name.strip()  # the latest known name wins
@@ -89,6 +93,18 @@ def _tally(events: Iterable[ModerationEvent]) -> list[_Tally]:
         elif event.action == EVENT_CANCEL:
             entry.cancelled += 1
     return sorted(tallies.values(), key=lambda t: (-t.total, t.label))
+
+
+def _auto_returned_count(events: Iterable[ModerationEvent]) -> int:
+    """Auto-approved items that were cancelled afterwards (events are oldest first)."""
+    auto_items: set[int] = set()
+    returned: set[int] = set()
+    for event in events:
+        if event.action == EVENT_AUTO_APPROVE:
+            auto_items.add(event.item_id)
+        elif event.action == EVENT_CANCEL and event.item_id in auto_items:
+            returned.add(event.item_id)
+    return len(returned)
 
 
 def _decider_line(entry: _Tally) -> str:
@@ -115,7 +131,14 @@ async def build_daily_report(repository: NewsRepository, day: date) -> str:
 
     tallies = _tally(events)
     names = {t.user_id: t.label for t in tallies}
-    budget = REPORT_LIMIT - _u16(header) - _u16(footer) - 60
+    auto_count = sum(1 for event in events if event.action == EVENT_AUTO_APPROVE)
+    auto_line = ""
+    if auto_count:
+        auto_line = f"🤖 Одобрено автоматически: {auto_count}"
+        returned = _auto_returned_count(events)
+        if returned:
+            auto_line += f", из них возвращено на модерацию: {returned}"
+    budget = REPORT_LIMIT - _u16(header) - _u16(footer) - 60 - _u16(auto_line)
 
     decider_lines: list[str] = []
     used = 0
@@ -137,7 +160,8 @@ async def build_daily_report(repository: NewsRepository, day: date) -> str:
             title = item.title_ru or item.original_title or ""
         line = (
             f"{_ICONS.get(event.action, '•')} {_local_clock(event.created_at)} "
-            f"{escape(_shorten(title))} — {names[event.user_id]}"
+            f"{escape(_shorten(title))} — "
+            f"{'Автопубликация' if event.action == EVENT_AUTO_APPROVE else names[event.user_id]}"
         )
         if _u16(line) + 1 > remaining:
             break
@@ -146,7 +170,10 @@ async def build_daily_report(repository: NewsRepository, day: date) -> str:
         shown += 1
     hidden = len(events) - shown
 
-    parts = [header, "", *decider_lines, "", *item_lines]
+    parts = [header, "", *decider_lines]
+    if auto_line:
+        parts.append(auto_line)
+    parts.extend(["", *item_lines])
     if hidden > 0:
         parts.append(f"…и ещё {hidden}")
     parts.extend(["", footer])

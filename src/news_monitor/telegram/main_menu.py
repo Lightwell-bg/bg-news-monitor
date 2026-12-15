@@ -66,7 +66,8 @@ HOW_IT_WORKS = "\n".join(
         "администраторам и модераторам.",
         "4. «Одобрить» — новость выйдет в канал через случайное время (от 5 минут "
         "до заданного максимума). «Сразу» (только у администратора) публикует "
-        "немедленно. «Отклонить» — не публиковать.",
+        "немедленно. «Отклонить» — не публиковать. Если включена автопубликация, "
+        "самые важные новости выходят в канал сами, без «Одобрить».",
     ]
 )
 
@@ -78,7 +79,12 @@ def _plural_sources(count: int) -> str:
 
 
 def render_status_line(
-    *, sources: int | None, threshold: int, delay_max: int
+    *,
+    sources: int | None,
+    threshold: int,
+    delay_max: int,
+    auto_enabled: bool = False,
+    auto_threshold: int = 85,
 ) -> str:
     """One line with the current numbers; the source count is optional."""
     parts = []
@@ -86,6 +92,10 @@ def render_status_line(
         parts.append(_plural_sources(sources))
     parts.append(f"порог важности: {threshold}")
     parts.append(f"задержка публикации: 5–{delay_max} мин")
+    if auto_enabled:
+        parts.append(f"автопубликация: вкл (от {max(threshold, auto_threshold)})")
+    else:
+        parts.append("автопубликация: выкл")
     return "Сейчас — " + " · ".join(parts) + "."
 
 
@@ -131,7 +141,12 @@ def render_help(report_time: str = "09:00") -> str:
             "прислать и новость вне списка.",
             "• <b>Порог важности</b> — минимальная оценка (0–100), с которой "
             "карточка приходит на модерацию. Выше порог — меньше карточек, "
-            "но только самые важные. Ниже — больше новостей.",
+            "но только самые важные. Ниже — больше новостей. У автопубликации "
+            "есть свой, отдельный порог.",
+            "• <b>Автопубликация</b> — когда включена, новость с оценкой не ниже "
+            "авто-порога выходит в канал сама, без «Одобрить», через случайное "
+            "время. Карточка всё равно приходит, и до публикации её можно "
+            "остановить кнопкой «Отменить». Включается в «⚙️ Настройки».",
             "• <b>Задержка публикации</b> — после «Одобрить» новость выходит в "
             "случайное время от 5 минут до заданного максимума, чтобы посты "
             "не шли разом. Запланированную публикацию можно отменить кнопкой "
@@ -151,7 +166,7 @@ def render_help(report_time: str = "09:00") -> str:
             "/menu — главное меню",
             "/help — эта справка",
             "/sources — источники новостей: включить, выключить, частота проверки",
-            "/settings — порог важности и задержка публикации",
+            "/settings — порог важности, задержка публикации, автопубликация",
             "/moderators — кто ещё может одобрять новости, отчёт модерации",
             "/check — проверить сайты прямо сейчас",
             "/start — показать ваш Telegram ID и меню",
@@ -203,6 +218,8 @@ class MainMenuService:
             sources=self._enabled_sources(),
             threshold=int(self._settings.importance_threshold),
             delay_max=int(self._settings.publish_delay_max_minutes),
+            auto_enabled=bool(self._settings.auto_publish_enabled),
+            auto_threshold=int(self._settings.auto_publish_threshold),
         )
         return AdminReply(
             text=render_main_menu(status), keyboard=main_menu_keyboard(), notice=notice

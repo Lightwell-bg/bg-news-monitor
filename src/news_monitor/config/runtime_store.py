@@ -34,7 +34,17 @@ MAX_PUBLISH_DELAY_MINUTES = 1440
 #: The only keys this store reads or writes.
 IMPORTANCE_THRESHOLD_KEY = "importance_threshold"
 PUBLISH_DELAY_MAX_KEY = "publish_delay_max_minutes"
-KNOWN_KEYS: tuple[str, ...] = (IMPORTANCE_THRESHOLD_KEY, PUBLISH_DELAY_MAX_KEY)
+AUTO_PUBLISH_ENABLED_KEY = "auto_publish_enabled"
+AUTO_PUBLISH_THRESHOLD_KEY = "auto_publish_threshold"
+KNOWN_KEYS: tuple[str, ...] = (
+    IMPORTANCE_THRESHOLD_KEY,
+    PUBLISH_DELAY_MAX_KEY,
+    AUTO_PUBLISH_ENABLED_KEY,
+    AUTO_PUBLISH_THRESHOLD_KEY,
+)
+
+_TRUE_WORDS = frozenset({"true", "1", "yes", "on", "да", "вкл"})
+_FALSE_WORDS = frozenset({"false", "0", "no", "off", "нет", "выкл"})
 #: Administrators who receive the daily report (a list of ids, not an int
 #: override, so it is kept out of KNOWN_KEYS and handled by its own methods).
 REPORT_RECIPIENTS_KEY = "report_recipient_ids"
@@ -66,6 +76,36 @@ def parse_importance_threshold(value: str | int) -> int:
             f"до {MAX_IMPORTANCE_THRESHOLD}."
         )
     return number
+
+
+def parse_auto_publish_threshold(value: str | int) -> int:
+    """Parse and range-check the auto-publish threshold (0-100)."""
+    try:
+        if isinstance(value, bool):
+            raise ValueError("bool is not a threshold")
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise RuntimeSettingsError(
+            "Порог автопубликации должен быть целым числом."
+        ) from None
+    if not MIN_IMPORTANCE_THRESHOLD <= number <= MAX_IMPORTANCE_THRESHOLD:
+        raise RuntimeSettingsError(
+            f"Порог автопубликации должен быть от {MIN_IMPORTANCE_THRESHOLD} "
+            f"до {MAX_IMPORTANCE_THRESHOLD}."
+        )
+    return number
+
+
+def parse_auto_publish_enabled(value: object) -> bool:
+    """Parse the on/off switch; accepts a bool, 0/1 or a yes/no style word."""
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in _TRUE_WORDS:
+        return True
+    if text in _FALSE_WORDS:
+        return False
+    raise RuntimeSettingsError("Переключатель автопубликации: включено или выключено.")
 
 
 def parse_publish_delay_max(value: str | int) -> int:
@@ -131,6 +171,20 @@ class RuntimeSettingsStore:
                 )
             except RuntimeSettingsError:
                 logger.warning("saved publish delay is invalid, using default")
+        if AUTO_PUBLISH_ENABLED_KEY in data:
+            try:
+                overrides[AUTO_PUBLISH_ENABLED_KEY] = parse_auto_publish_enabled(
+                    data[AUTO_PUBLISH_ENABLED_KEY]
+                )
+            except RuntimeSettingsError:
+                logger.warning("saved auto-publish switch is invalid, using default")
+        if AUTO_PUBLISH_THRESHOLD_KEY in data:
+            try:
+                overrides[AUTO_PUBLISH_THRESHOLD_KEY] = parse_auto_publish_threshold(
+                    data[AUTO_PUBLISH_THRESHOLD_KEY]
+                )
+            except RuntimeSettingsError:
+                logger.warning("saved auto-publish threshold is invalid, using default")
         return overrides
 
     def _load_recipients(self) -> list[int] | None:
@@ -195,6 +249,22 @@ class RuntimeSettingsStore:
         number = parse_publish_delay_max(value)
         overrides = self.load()
         overrides[PUBLISH_DELAY_MAX_KEY] = number
+        self._write(overrides)
+        return number
+
+    def save_auto_publish_enabled(self, value: object) -> bool:
+        """Validate and persist the auto-publish switch, returning it."""
+        flag = parse_auto_publish_enabled(value)
+        overrides = self.load()
+        overrides[AUTO_PUBLISH_ENABLED_KEY] = flag
+        self._write(overrides)
+        return flag
+
+    def save_auto_publish_threshold(self, value: str | int) -> int:
+        """Validate and persist the auto-publish threshold, returning it."""
+        number = parse_auto_publish_threshold(value)
+        overrides = self.load()
+        overrides[AUTO_PUBLISH_THRESHOLD_KEY] = number
         self._write(overrides)
         return number
 

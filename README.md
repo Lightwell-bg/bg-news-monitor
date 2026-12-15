@@ -98,6 +98,8 @@ Copy `.env.example` to `.env` and fill in the values. `.env` is not committed; `
 | `OPENROUTER_MODEL` | Model identifier | [openrouter.ai/models](https://openrouter.ai/models) |
 | `CHECK_INTERVAL_MINUTES` | Minimum polling interval | — |
 | `IMPORTANCE_THRESHOLD` | Importance threshold 0–100 for a card; the default value, later changed from Telegram | — |
+| `AUTO_PUBLISH_ENABLED` | `true` — news scoring at or above the auto-publish threshold goes to the channel without pre-moderation (default `false`); later switched from Telegram, which overrides this value | — |
+| `AUTO_PUBLISH_THRESHOLD` | Auto-publish threshold 0–100 (default 85); the effective value is never below `IMPORTANCE_THRESHOLD`; later changed from Telegram | — |
 | `PUBLISH_DELAY_MAX_MINUTES` | Maximum publication delay after «Approve», 5–1440 minutes (default 60); later changed from Telegram | — |
 | `DAILY_REPORT_TIME` | Time of the daily moderation report, `HH:MM` Sofia time (default `09:00`); recipients are chosen in the bot | — |
 | `DATABASE_URL` | SQLAlchemy URL, local SQLite by default | — |
@@ -138,6 +140,10 @@ Everything else is done with buttons; no technical identifiers need to be typed:
 ### Importance threshold
 
 The «⚙️ Настройки» screen shows the current `IMPORTANCE_THRESHOLD` and changes it with ±5/±10 buttons or by typing a value. The value is validated against 0–100, applied to the running process at once and saved to `config/runtime.yaml` next to `sources.yaml`.
+
+### Auto-publishing without pre-moderation
+
+Off by default. Switch it in «⚙️ Настройки» → «🤖 Включить автопубликацию» (a confirmation screen with the current threshold and delay window comes first) and off again with «⏸ Выключить автопубликацию» (immediate). One global switch with its own threshold (`AUTO_PUBLISH_THRESHOLD`, default 85, buttons ±5/±10 or «✏️ Ввести авто-порог вручную»). When on, news scoring at or above the effective threshold (the larger of the auto threshold and `IMPORTANCE_THRESHOLD`) is published by itself after the usual random delay of 5 to N minutes. The card still arrives with «↩️ Отменить» and «⚡ Опубликовать сейчас» and the line «🤖 Автопубликация: выйдет в канал в HH:MM (София)»; news between the normal and the auto threshold still waits for approval. The daily report counts auto-approved news in a «🤖 Одобрено автоматически: N» line (with «из них возвращено на модерацию: M» when some were cancelled). Switching auto-publish off returns every still-scheduled auto item to moderation. `AUTO_PUBLISH_ENABLED` and `AUTO_PUBLISH_THRESHOLD` in `.env` are the defaults; values saved from Telegram (in `config/runtime.yaml`) override them.
 
 ### Publication delay
 

@@ -26,7 +26,10 @@ from news_monitor.config.runtime_store import MIN_PUBLISH_DELAY_MINUTES
 from news_monitor.config.settings import Settings
 from news_monitor.filters.guards import check_draft
 from news_monitor.storage.models import (
+    AUTO_ACTOR_ID,
+    AUTO_ACTOR_NAME,
     EVENT_APPROVE,
+    EVENT_AUTO_APPROVE,
     EVENT_CANCEL,
     EVENT_PUBLISH_NOW,
     EVENT_REJECT,
@@ -236,7 +239,9 @@ class ModerationService:
                 type(exc).__name__,
             )
 
-    async def _schedule(self, item_id: int, actor: "_Actor") -> ActionResult:
+    async def _schedule(
+        self, item_id: int, actor: "_Actor", *, action: str = EVENT_APPROVE
+    ) -> ActionResult:
         """Schedule publication at a random moment within the allowed window."""
         low = MIN_PUBLISH_DELAY_MINUTES * 60
         high = max(self._settings.publish_delay_max_minutes * 60, low)
@@ -247,12 +252,13 @@ class ModerationService:
             item_id,
             admin_id=actor.user_id,
             scheduled_at=scheduled_at,
-            event=self._event(actor, EVENT_APPROVE),
+            event=self._event(actor, action),
         )
         item = await self._repository.get(item_id)
         if not won:
             return _result(ActionOutcome.ALREADY_HANDLED, item)
-        await self._refresh_name(item_id, actor)
+        if action != EVENT_AUTO_APPROVE:
+            await self._refresh_name(item_id, actor)
 
         minutes = max(1, round(delay_seconds / 60))
         message = (
@@ -262,6 +268,49 @@ class ModerationService:
         return ActionResult(
             outcome=ActionOutcome.SCHEDULED, message=message, item=item
         )
+
+    async def auto_schedule(self, item_id: int) -> ActionResult:
+        """Schedule an item without a human decision (auto-publish).
+
+        Same random delay window as a manual approval. The conditional update
+        makes a concurrent human decision win: if it did, nothing changes and
+        ALREADY_HANDLED is returned.
+        """
+        actor = _Actor(user_id=AUTO_ACTOR_ID, name=AUTO_ACTOR_NAME)
+        return await self._schedule(item_id, actor, action=EVENT_AUTO_APPROVE)
+
+    @property
+    def auto_publish_enabled(self) -> bool:
+        """Whether auto-publish is switched on in the running settings."""
+        return bool(self._settings.auto_publish_enabled)
+
+    async def return_auto_scheduled(
+        self, *, user_id: int = AUTO_ACTOR_ID, user_name: str = AUTO_ACTOR_NAME
+    ) -> list[ActionResult]:
+        """Return every auto-scheduled item to AWAITING_APPROVAL.
+
+        Only items scheduled by the auto actor are touched; manually approved
+        ones keep their schedule. Each item moves atomically and logs a cancel
+        event by ``user_id``; an item a human decided meanwhile is skipped.
+        """
+        actor = _Actor(user_id=user_id, name=user_name)
+        results: list[ActionResult] = []
+        for scheduled in await self._repository.list_scheduled():
+            if scheduled.decided_by != AUTO_ACTOR_ID:
+                continue
+            won = await self._repository.cancel_schedule(
+                scheduled.id,
+                event=self._event(actor, EVENT_CANCEL),
+                only_decided_by=AUTO_ACTOR_ID,
+            )
+            if won:
+                results.append(
+                    _result(
+                        ActionOutcome.UNSCHEDULED,
+                        await self._repository.get(scheduled.id),
+                    )
+                )
+        return results
 
     async def _unschedule(self, item_id: int, actor: "_Actor") -> ActionResult:
         won = await self._repository.cancel_schedule(
@@ -300,8 +349,16 @@ class ModerationService:
         # One "now" for the whole run: items scheduled meanwhile do not extend it.
         now = self._clock()
         results: list[ActionResult] = []
+        auto_on = self.auto_publish_enabled
+        if not auto_on:
+            # Defence in depth: auto-scheduled items never go out while the
+            # switch is off; they go back to moderation (reported as UNSCHEDULED
+            # so the caller refreshes their cards).
+            results.extend(await self.return_auto_scheduled())
         for _ in range(MAX_DUE_BATCHES):
-            claimed = await self._repository.claim_due(now)
+            claimed = await self._repository.claim_due(
+                now, exclude_decided_by=None if auto_on else AUTO_ACTOR_ID
+            )
             if not claimed:
                 break
             for item_id in claimed:

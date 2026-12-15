@@ -413,7 +413,7 @@ async def test_publication_job_publishes_due_items_and_refreshes_cards(
             calls.append("due")
             return ["result"]
 
-        async def fake_refresh(bot, results, *, repository=None):
+        async def fake_refresh(bot, results, *, repository=None, access=None, delay_max=None):
             assert repository is application.repository
             calls.append((bot, results))
 
