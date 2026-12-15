@@ -63,9 +63,19 @@ CHANNEL_FOOTER_ROWS: tuple[tuple[tuple[str, str, str], ...], ...] = (
     (
         ("\U0001f3e0","\u041e\u0442\u0437\u044b\u0432\u044b \u043e\u0431 \u0430\u0440\u0435\u043d\u0434\u0435", "https://t.me/RentalReviewsBG"),
         ("\U0001f91d","\u0421\u043e\u0432\u043c\u0435\u0441\u0442\u043d\u044b\u0435 \u043f\u043e\u043a\u0443\u043f\u043a\u0438", "https://t.me/soobschaeu"),
+    ),
+    (
         ("\U0001f1e7\U0001f1ec","\u0411\u043e\u043b\u0433\u0430\u0440\u0441\u043a\u0438\u0439 \u0441 VIRA", "https://t.me/vira_bulgarianbot?start=news"),
+        ("\U0001f393","\u041f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043a\u0430 \u043a \u0438\u043d\u0442\u0435\u0440\u0432\u044c\u044e \u0432 \u041c\u041f \u043d\u0430 \u0433\u0440\u0430\u0436\u0434\u0430\u043d\u0441\u0442\u0432\u043e", "https://t.me/vira_bulgarianbot/app?startapp=ns"),
+    ),
+    (
+        ("\U0001f4d6","\u0411\u0438\u0431\u043b\u0438\u044f \u0432 \u043a\u043e\u043d\u0442\u0435\u043a\u0441\u0442\u0435", "https://t.me/BibleContextBot"),
     ),
 )
+
+#: Visual separator and heading that set the project links apart from the news text.
+CHANNEL_FOOTER_SEPARATOR = "\u2796\u2796\u2796\u2796\u2796\u2796\u2796\u2796"
+CHANNEL_FOOTER_HEADING = "\U0001f4cc <b>\u041f\u043e\u043b\u0435\u0437\u043d\u043e\u0435 \u0434\u043b\u044f \u0436\u0438\u0437\u043d\u0438 \u0432 \u0411\u043e\u043b\u0433\u0430\u0440\u0438\u0438:</b>"
 
 
 def build_callback_data(action: str, item_id: int) -> str:
@@ -390,16 +400,21 @@ def _render_post(item: NewsItem, draft: str) -> str:
 
 
 def _render_footer() -> str:
-    """Render the project links as one compact quote under the post.
+    """Render the project links as one quote set apart from the news text.
 
-    The links come after the source link, so Telegram still builds the link
-    preview from the article and not from a project channel.
+    A separator line and a heading come first, and every link label is bold,
+    so the links do not blend into the article. The links come after the
+    source link, so Telegram still builds the link preview from the article
+    and not from a project channel.
     """
     rows = [
         " · ".join(
-            f'{emoji} <a href="{escape(url, quote=True)}">{escape(label)}</a>'
+            f'{emoji} <b><a href="{escape(url, quote=True)}">{escape(label)}</a></b>'
             for emoji, label, url in row
         )
         for row in CHANNEL_FOOTER_ROWS
     ]
-    return "<blockquote>" + "\n".join(rows) + "</blockquote>"
+    return (
+        f"{CHANNEL_FOOTER_SEPARATOR}\n{CHANNEL_FOOTER_HEADING}\n"
+        "<blockquote>" + "\n".join(rows) + "</blockquote>"
+    )

@@ -303,9 +303,14 @@ async def test_publication_ends_with_project_links_after_the_source(repository) 
     post = render_channel_post(item)
 
     links = [link for row in CHANNEL_FOOTER_ROWS for link in row]
-    assert len(links) == 9
+    assert len(links) == 11
     for _emoji, label, url in links:
-        assert f'<a href="{url}">{label}</a>' in post
+        assert f'<b><a href="{url}">{label}</a></b>' in post
+    assert "https://t.me/vira_bulgarianbot/app?startapp=ns" in post
+    assert "https://t.me/BibleContextBot" in post
+    assert "Полезное для жизни в Болгарии" in post
+    # The heading sits between the source link and the quoted links.
+    assert post.index(ARTICLE_URL) < post.index("Полезное") < post.index("<blockquote>")
     # Every project URL appears only inside an href, never as visible text.
     outside_hrefs = re.sub(r'href="[^"]*"', "", post)
     assert "https://t.me" not in outside_hrefs
@@ -314,7 +319,7 @@ async def test_publication_ends_with_project_links_after_the_source(repository) 
     # The source link stays first, so the link preview is built from the article.
     assert post.index(ARTICLE_URL) < post.index("https://t.me/")
     assert post.rstrip().endswith("</blockquote>")
-    assert len(CHANNEL_FOOTER_ROWS) == 4
+    assert len(CHANNEL_FOOTER_ROWS) == 6
     assert item.url == ARTICLE_URL
 
 
