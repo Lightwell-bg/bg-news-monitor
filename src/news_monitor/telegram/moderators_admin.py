@@ -58,9 +58,11 @@ from news_monitor.telegram.admin_ui import (
     encode_callback,
     invalid_button_reply,
     keyboard_of,
+    menu_button,
     send_reply,
 )
 from news_monitor.telegram.filters import AdminOnly
+from news_monitor.telegram.main_menu import main_menu_keyboard, render_main_menu
 from news_monitor.timeutil import LOCAL_TZ
 
 logger = logging.getLogger(__name__)
@@ -97,14 +99,22 @@ NO_NAME = "без имени"
 ALREADY_REMOVED_MESSAGE = "Модератор уже удалён"
 
 WELCOME_TEXT = (
-    "Вас назначили модератором канала. Карточки новостей будут приходить сюда. "
-    "Доступно только «Одобрить» и «Отклонить»."
+    "Вас назначили модератором канала. Сюда будут приходить карточки новостей: "
+    "короткий пересказ и ссылка на оригинал.\n"
+    "✅ «Одобрить» — новость выйдет в канал через случайное время.\n"
+    "❌ «Отклонить» — новость не будет опубликована.\n"
+    "Настройки бота вам недоступны."
 )
 
-ADMIN_START_TEXT = "Вы администратор. Команды: /sources, /settings, /moderators, /check"
+ADMIN_START_TEXT = "Вы администратор."
 MODERATOR_START_TEXT = (
-    "Вы модератор. Карточки новостей приходят сюда, "
-    "можно только одобрять и отклонять."
+    "Вы модератор канала. Сюда приходят карточки новостей: короткий пересказ "
+    "и ссылка на оригинал.\n"
+    "✅ «Одобрить» — новость выйдет в канал через случайное время "
+    "от 5 до {delay} минут.\n"
+    "❌ «Отклонить» — новость не будет опубликована.\n"
+    "Если карточку уже обработал кто-то другой, под ней будет написано, кто "
+    "и что решил. Настройки бота вам недоступны."
 )
 
 
@@ -116,8 +126,10 @@ def own_id_line(user_id: int | None) -> str:
 def stranger_start_text(user_id: int | None) -> str:
     """What anyone without a role learns: only their own Telegram ID."""
     return (
-        f"{own_id_line(user_id)}. "
-        "Отправьте его администратору канала, чтобы он назначил вас модератором."
+        f"{own_id_line(user_id)}\n"
+        "Вы пока не администратор и не модератор, поэтому бот ничего не покажет. "
+        "Отправьте этот ID администратору канала: он назначит вас модератором, "
+        "и тогда сюда начнут приходить новости на проверку."
     )
 
 
@@ -136,7 +148,7 @@ def _button(text: str, action: str, *parts: object):
 
 
 def _back_button():
-    return button(SETTINGS_PREFIX, "⬅ К настройкам", SETTINGS_OPEN_ACTION)
+    return button(SETTINGS_PREFIX, "⚙️ Настройки", SETTINGS_OPEN_ACTION)
 
 
 def clean_name(value: object) -> str:
@@ -181,11 +193,21 @@ def _page_slice(moderators: Sequence[ModeratorView], page: int) -> tuple[int, li
     return page, list(moderators[start : start + MODERATORS_PER_PAGE])
 
 
-def render_moderators(moderators: Sequence[ModeratorView], page: int = 0) -> str:
+def render_moderators(
+    moderators: Sequence[ModeratorView], page: int = 0, report_time: str = ""
+) -> str:
     """Render one page of the list of moderators with the total count."""
     page, shown = _page_slice(moderators, page)
     pages = page_count(len(moderators))
-    lines = ["👥 <b>Модераторы</b>", ""]
+    lines = [
+        "👥 <b>Модераторы</b>",
+        "",
+        "Модератор — человек, которому вы доверяете проверять новости. Он получает "
+        "те же карточки, что и вы, и может только «✅ Одобрить» (новость выйдет в "
+        "канал с задержкой) или «❌ Отклонить». Настройки, источники, «Сразу» и "
+        "«Перегенерировать» ему недоступны.",
+        "",
+    ]
     if moderators:
         first = page * MODERATORS_PER_PAGE + 1
         for number, moderator in enumerate(shown, start=first):
@@ -197,9 +219,12 @@ def render_moderators(moderators: Sequence[ModeratorView], page: int = 0) -> str
     lines.append(f"Назначено: {len(moderators)} из {MAX_MODERATORS}")
     if pages > 1:
         lines.append(f"Страница {page + 1} из {pages}")
+    when = f" в {html.escape(report_time)} по времени Софии" if report_time else ""
+    lines.append("")
     lines.append(
-        "Модератор получает карточки новостей и может только «Одобрить» "
-        "и «Отклонить»."
+        f"📊 Каждый день{when} выбранным администраторам приходит отчёт о модерации: "
+        "кто сколько новостей одобрил и отклонил, список решений за вчера и "
+        "сколько карточек ещё ждут. Кому его присылать — в «Отчёт о модерации»."
     )
     return "\n".join(lines)
 
@@ -210,9 +235,11 @@ def moderators_keyboard(
     """Add, delete (one button per listed moderator), paging, report and back."""
     page, shown = _page_slice(moderators, page)
     pages = page_count(len(moderators))
-    rows = [[_button("➕ Добавить", ACTION_ADD)]]
+    rows = [[_button("➕ Добавить модератора", ACTION_ADD)]]
     for moderator in shown:
-        rows.append([_button(f"🗑 {moderator.label}", ACTION_DELETE, moderator.user_id)])
+        rows.append(
+            [_button(f"🗑 Убрать: {moderator.label}", ACTION_DELETE, moderator.user_id)]
+        )
     if pages > 1:
         nav = []
         if page > 0:
@@ -220,8 +247,8 @@ def moderators_keyboard(
         if page < pages - 1:
             nav.append(_button("Вперёд ▶", ACTION_PAGE, page + 1))
         rows.append(nav)
-    rows.append([_button("📊 Отчёт", ACTION_REPORT)])
-    rows.append([_back_button()])
+    rows.append([_button("📊 Отчёт о модерации", ACTION_REPORT)])
+    rows.append([menu_button(), _back_button()])
     return keyboard_of(*rows)
 
 
@@ -255,10 +282,14 @@ def render_add_prompt() -> str:
             "👥 <b>Новый модератор</b>",
             "",
             "Выберите человека одним из способов:",
-            "1. Нажмите кнопку «👤 Выбрать пользователя» внизу и выберите его в списке.",
-            "2. Отправьте числовой Telegram ID (его показывает бот по команде /start).",
+            "1. Нажмите кнопку «👤 Выбрать пользователя» внизу экрана и выберите "
+            "его в списке контактов.",
+            "2. Отправьте числовой Telegram ID, например 123456789 (человек узнает "
+            "его, отправив боту команду /start).",
             "3. Перешлите сюда любое сообщение этого человека.",
             "",
+            "Человек должен хотя бы раз открыть бота и нажать «Запустить» (Start), "
+            "иначе карточки до него не дойдут.",
             "Чтобы отказаться, нажмите «Отмена».",
         ]
     )
@@ -295,12 +326,13 @@ def render_report_screen(
 ) -> str:
     """Render the report settings; ``admins`` is (id, label, receives)."""
     lines = [
-        "📊 <b>Сводка модерации</b>",
+        "📊 <b>Отчёт о модерации</b>",
         "",
-        f"Сводка за прошедший день приходит каждый день в {html.escape(report_time)} "
-        "(время София).",
+        f"Каждый день в {html.escape(report_time)} (время София) бот присылает итоги "
+        "вчерашнего дня: кто сколько новостей одобрил и отклонил, список решений "
+        "со временем и сколько карточек ещё ждут решения.",
         "",
-        "Кому присылать:",
+        "Кому присылать (нажмите на имя, чтобы включить или выключить):",
     ]
     if not any(receives for _id, _label, receives in admins):
         lines.append("Никто не получает сводку")
@@ -319,8 +351,8 @@ def report_keyboard(admins: Sequence[tuple[int, str, bool]]) -> InlineKeyboardMa
         rows.append(
             [_button(f"{mark} {label}", ACTION_TOGGLE, admin_id, 0 if receives else 1)]
         )
-    rows.append([_button("📨 Прислать сводку за сегодня", ACTION_TODAY)])
-    rows.append([_button("⬅ К модераторам", ACTION_OPEN)])
+    rows.append([_button("📨 Прислать отчёт за сегодня мне", ACTION_TODAY)])
+    rows.append([_button("⬅ К модераторам", ACTION_OPEN), menu_button()])
     return keyboard_of(*rows)
 
 
@@ -416,7 +448,9 @@ class ModeratorsAdminService:
         settings: Settings,
         pending: PendingInputStore | None = None,
         today: Callable[[], date] | None = None,
+        menu_provider: Callable[[], AdminReply] | None = None,
     ) -> None:
+        self._menu_provider = menu_provider
         self._access = access
         self._store = store
         self._repository = repository
@@ -437,13 +471,29 @@ class ModeratorsAdminService:
         """Only configured numeric administrator ids may use this panel."""
         return self._access.is_admin(user_id)
 
-    def start_text(self, user_id: int | None) -> str:
-        """The ``/start`` answer for the role of ``user_id``."""
+    def start_reply(self, user_id: int | None) -> AdminReply:
+        """The ``/start`` answer for the role of ``user_id``.
+
+        An administrator gets the main menu with its keyboard; the other roles
+        get a plain explanation and no buttons.
+        """
         if self._access.is_admin(user_id):
-            return f"{ADMIN_START_TEXT}\n{own_id_line(user_id)}"
+            if self._menu_provider is not None:
+                menu = self._menu_provider()
+            else:
+                menu = AdminReply(text=render_main_menu(), keyboard=main_menu_keyboard())
+            return AdminReply(
+                text=f"{ADMIN_START_TEXT} {own_id_line(user_id)}\n\n{menu.text}",
+                keyboard=menu.keyboard,
+            )
         if self._access.is_moderator(user_id):
-            return f"{MODERATOR_START_TEXT}\n{own_id_line(user_id)}"
-        return stranger_start_text(user_id)
+            text = MODERATOR_START_TEXT.format(delay=int(self._settings.publish_delay_max_minutes))
+            return AdminReply(text=f"{text}\n\n{own_id_line(user_id)}")
+        return AdminReply(text=stranger_start_text(user_id))
+
+    def start_text(self, user_id: int | None) -> str:
+        """The text of the ``/start`` answer for the role of ``user_id``."""
+        return self.start_reply(user_id).text
 
     # --------------------------------------------------------- entry points
 
@@ -525,7 +575,7 @@ class ModeratorsAdminService:
         """Show one page of the list of moderators (a stale page is clamped)."""
         views = await self._views()
         return AdminReply(
-            text=render_moderators(views, page),
+            text=render_moderators(views, page, self._settings.daily_report_time),
             keyboard=moderators_keyboard(views, page),
             notice=notice,
         )
@@ -723,7 +773,11 @@ class ModeratorsAdminService:
             current.discard(admin_id)
         ordered = [a for a in self._settings.admin_ids if a in current]
         self._store.set_report_recipients(self._settings, ordered)
-        return await self.show_report(notice="Сохранено")
+        return await self.show_report(
+            notice="Отчёт будет приходить этому администратору."
+            if want
+            else "Этому администратору отчёт больше приходить не будет."
+        )
 
     async def _send_today(self, user_id: int | None) -> AdminReply:
         text = await build_daily_report(self._repository, self._today())
@@ -733,8 +787,8 @@ class ModeratorsAdminService:
             )
         except Exception as exc:  # noqa: BLE001 - tell the admin, do not crash
             logger.warning("cannot send the report on demand: %s", type(exc).__name__)
-            return AdminReply(notice="Не удалось отправить сводку.", alert=True)
-        return AdminReply(notice="Сводка отправлена вам в личные сообщения.")
+            return AdminReply(notice="Не удалось отправить отчёт.", alert=True)
+        return AdminReply(notice="Отчёт за сегодня отправлен вам в личные сообщения.")
 
 
 # ------------------------------------------------------------------ handlers
@@ -797,8 +851,15 @@ async def handle_moderators_input(
 async def handle_start(message: Message, service: ModeratorsAdminService) -> None:
     """Handle ``/start`` for every role."""
     user_id = getattr(getattr(message, "from_user", None), "id", None)
+    reply = service.start_reply(user_id)
+    if service.is_authorized(user_id):
+        # Opening the menu also forgets a forgotten "enter a value" prompt.
+        service.pending_inputs.clear(user_id)
     await message.answer(
-        service.start_text(user_id), parse_mode="HTML", disable_web_page_preview=True
+        reply.text,
+        parse_mode="HTML",
+        reply_markup=reply.keyboard,
+        disable_web_page_preview=True,
     )
 
 
@@ -818,15 +879,16 @@ def build_moderators_router(service: ModeratorsAdminService, settings: Settings)
         logger.warning("unauthorized moderators command ignored")
         await message.answer(DENIED_MESSAGE)
 
+    # /start is registered before the catch-all input handler so it always works.
+    @router.message(Command("start"))
+    async def _on_start(message: Message) -> None:
+        await handle_start(message, service)
+
     # Any message type (users_shared and stickers have no text) is an answer
     # while the add prompt is open; other panels' commands are routed earlier.
     @router.message(admin_only, waiting)
     async def _on_input(message: Message) -> None:
         await handle_moderators_input(message, service)
-
-    @router.message(Command("start"))
-    async def _on_start(message: Message) -> None:
-        await handle_start(message, service)
 
     @router.callback_query(ours, admin_only)
     async def _on_callback(callback: CallbackQuery) -> None:

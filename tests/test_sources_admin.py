@@ -198,8 +198,12 @@ def test_the_card_shows_every_setting(service: SourceAdminService) -> None:
     assert "Flagman" in reply.text
     assert "20" in reply.text
     assert "Главная страница" in reply.text
-    assert "migration and residency" in reply.text
-    assert "advertising" in reply.text
+    # Default English topics are shown in Russian; the stored value is unchanged.
+    assert "Миграция и вид на жительство" in reply.text
+    assert "Реклама" in reply.text
+    assert "migration and residency" not in reply.text
+    assert "Интересные темы" in reply.text
+    assert "Нежелательные темы" in reply.text
 
 
 def test_an_unknown_source_is_reported(service: SourceAdminService) -> None:
@@ -256,7 +260,7 @@ def test_a_source_without_an_adapter_cannot_be_enabled(
 ) -> None:
     reply = _run(service, "source_set", "legacy enabled on")
 
-    assert "не поддерживается" in reply.text
+    assert "нельзя включить" in reply.text
     assert _source(sources_file, "legacy").enabled is False
 
 
@@ -372,7 +376,8 @@ def test_the_topic_button_deletes_one_topic(
     service: SourceAdminService, sources_file: Path
 ) -> None:
     view = _press(service, ACTION_TOPICS_IN, "flagman")
-    assert "migration and residency" in view.text
+    assert "Миграция и вид на жительство" in view.text
+    assert "❌" in view.text  # the screen explains how to delete
 
     _press(service, ACTION_TOPIC_DELETE, "flagman", "in", 0)
 
@@ -673,7 +678,7 @@ async def test_enabling_and_disabling_a_source_starts_and_stops_one_job(
         disabled = application.source_admin.execute_command(
             command="source_set", args="bg24 enabled off", user_id=ADMIN_ID
         )
-        assert "остановлен" in disabled.text
+        assert "перестал проверять" in disabled.text
         assert _job_ids(application) == ["pipeline:flagman"]
         assert "bg24" not in application.pipelines
     finally:

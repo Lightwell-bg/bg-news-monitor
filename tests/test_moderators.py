@@ -705,7 +705,7 @@ async def test_moderator_press_refreshes_all_copies_with_the_decision_line(
         callback, _service(repository, fake_bot, settings, access), bot
     )
 
-    assert "запланирована" in callback.answers[0][0]
+    assert "выйдет в канал" in callback.answers[0][0]
     by_chat = {edit["chat_id"]: edit for edit in bot.edits}
     assert set(by_chat) == {ADMIN_ID, SECOND_ADMIN_ID, MODERATOR_ID}
     assert "✅ Одобрил(а): Анна &lt;b&gt;, выйдет в" in by_chat[ADMIN_ID]["text"]
@@ -731,7 +731,7 @@ async def test_a_stale_press_clears_buttons_on_every_copy(
 
     await handle_moderation_callback(callback, service, bot)
 
-    assert callback.answers[0][0] == "Новость уже обработана."
+    assert callback.answers[0][0].startswith("Новость уже обработана")
     assert len(bot.edits) == 3
     assert all(edit["reply_markup"] is None for edit in bot.edits)
     assert all("❌ Отклонил(а): Влад" in edit["text"] for edit in bot.edits)

@@ -197,22 +197,125 @@ def _format_time(item: NewsItem) -> str:
     return item.published_at.strftime("%d.%m.%Y %H:%M UTC")
 
 
-def render_admin_card(item: NewsItem) -> str:
-    """Render the private moderation card in Telegram HTML."""
+#: Room kept under the card for the "who decided" line added by the bot.
+STATUS_LINE_RESERVE = 300
+
+ROLE_ADMIN = "admin"
+ROLE_MODERATOR = "moderator"
+
+
+def render_card_legend(
+    item: NewsItem, role: str | None, delay_max_minutes: int | None = None
+) -> str:
+    """Explain the buttons that are really shown under this card.
+
+    The cases mirror ``bot._keyboard_for_chat``: an empty string means the card
+    has no buttons (or the role is unknown), so there is nothing to explain.
+    """
+    status = item.status_enum
+    if delay_max_minutes is None:
+        window = "через случайное время (не раньше чем через 5 минут)"
+    else:
+        window = f"через случайное время от 5 до {delay_max_minutes} минут"
+    if status is NewsStatus.AWAITING_APPROVAL and role == ROLE_ADMIN:
+        lines = [
+            f"✅ Одобрить — новость выйдет в канал {window}.",
+            "⚡ Сразу — опубликовать немедленно.",
+            "❌ Отклонить — не публиковать.",
+            "🔄 Перегенерировать — ИИ заново напишет заголовок и текст.",
+            "🔗 Открыть источник — статья на сайте.",
+        ]
+    elif status is NewsStatus.AWAITING_APPROVAL and role == ROLE_MODERATOR:
+        lines = [
+            f"✅ Одобрить — новость выйдет в канал {window}.",
+            "❌ Отклонить — не публиковать.",
+            "🔗 Открыть источник — статья на сайте.",
+        ]
+    elif status is NewsStatus.SCHEDULED and role == ROLE_ADMIN:
+        lines = [
+            "⚡ Опубликовать сейчас — выйдет в канал немедленно.",
+            "↩️ Отменить — публикация отменяется, карточка снова ждёт решения "
+            "(можно одобрить или отклонить заново).",
+            "🔗 Открыть источник — статья на сайте.",
+        ]
+    else:
+        return ""
+    return "\n".join(["<b>Что значат кнопки</b>", *lines])
+
+
+def render_admin_card(
+    item: NewsItem,
+    *,
+    role: str | None = None,
+    delay_max_minutes: int | None = None,
+    reserve: int = STATUS_LINE_RESERVE,
+) -> str:
+    """Render the private moderation card in Telegram HTML.
+
+    With a ``role`` the card ends with a short legend of its buttons. The legend
+    is dropped when it would not leave ``reserve`` characters for the status
+    line the bot appends under the card; if even the bare card does not fit,
+    only the draft shown in the card is shortened.
+    """
+    budget = TELEGRAM_MESSAGE_LIMIT - max(reserve, 0)
+    card = _render_card_body(item)
+    if _visible_length(card) > budget:
+        card = _fit_card_body(item, budget)
+    legend = render_card_legend(item, role, delay_max_minutes)
+    if not legend:
+        return card
+    full = f"{card}\n\n{legend}"
+    if _visible_length(full) > budget:
+        return card
+    return full
+
+
+def _fit_card_body(item: NewsItem, budget: int) -> str:
+    """Shorten only the draft shown in the card so the body fits ``budget``.
+
+    The stored draft and the channel post are untouched. The note that the
+    channel gets the full text is added only when the channel post really is
+    not shortened itself.
+    """
+    draft = item.draft_ru or ""
+    note = ""
+    if item.url and _visible_length(_render_post(item, draft)) <= TELEGRAM_MESSAGE_LIMIT:
+        note = "(текст сокращён в карточке, в канал уйдёт полностью)"
+    best = _render_card_body(item, _shorten("", 0), note)
+    low, high = 0, len(draft)
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = _render_card_body(item, _shorten(draft, mid), note)
+        if _visible_length(candidate) <= budget:
+            best = candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
+def _render_card_body(
+    item: NewsItem, draft: str | None = None, note: str = ""
+) -> str:
     lines = [
         f"<b>{escape(item.source_name or item.source_id)}</b> · {escape(_format_time(item))}",
-        f"Оценка: <b>{item.importance if item.importance is not None else '—'}</b>/100",
+        f"Оценка важности: <b>{item.importance if item.importance is not None else '—'}</b>/100 "
+        "(ИИ: насколько новость важна для русскоязычных в Болгарии)",
     ]
     if item.ai_reason:
-        lines.append(f"Причина: {escape(item.ai_reason)}")
+        lines.append(f"Почему такая оценка: {escape(item.ai_reason)}")
     lines.append("")
     if item.title_ru:
-        lines.append(f"<b>{escape(item.title_ru)}</b>")
+        lines.append(f"Заголовок для канала: <b>{escape(item.title_ru)}</b>")
     if item.original_title:
-        lines.append(f"<i>{escape(item.original_title)}</i>")
-    if item.draft_ru:
+        lines.append(f"Оригинальный заголовок: <i>{escape(item.original_title)}</i>")
+    shown = item.draft_ru if draft is None else draft
+    if shown:
         lines.append("")
-        lines.append(escape(item.draft_ru))
+        lines.append("Текст поста:")
+        lines.append(escape(shown))
+        if note:
+            lines.append(f"<i>{escape(note)}</i>")
     lines.append("")
     safe_url = escape(item.url, quote=True)
     lines.append(f'Источник: <a href="{safe_url}">{safe_url}</a>')

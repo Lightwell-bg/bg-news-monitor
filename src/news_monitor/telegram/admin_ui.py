@@ -32,11 +32,14 @@ logger = logging.getLogger(__name__)
 SOURCES_PREFIX = "src"
 SETTINGS_PREFIX = "cfg"
 MODERATORS_PREFIX = "mod"
+MENU_PREFIX = "menu"
 
 #: Entry actions used by the cross-panel navigation buttons.
 SOURCES_LIST_ACTION = "list"
 SETTINGS_OPEN_ACTION = "open"
 MODERATORS_OPEN_ACTION = "open"
+MENU_OPEN_ACTION = "open"
+MENU_HELP_ACTION = "help"
 
 #: Telegram refuses callback data longer than 64 bytes.
 CALLBACK_LIMIT = 64
@@ -137,6 +140,11 @@ def keyboard_of(
     """Drop the buttons that could not be built and the rows left empty."""
     cleaned = [[item for item in row if item is not None] for row in rows]
     return InlineKeyboardMarkup(inline_keyboard=[row for row in cleaned if row])
+
+
+def menu_button() -> InlineKeyboardButton | None:
+    """The «🏠 Меню» button that every screen offers to return to the main menu."""
+    return button(MENU_PREFIX, "🏠 Меню", MENU_OPEN_ACTION)
 
 
 def cancel_button(prefix: str, action: str, *parts: object) -> InlineKeyboardButton | None:

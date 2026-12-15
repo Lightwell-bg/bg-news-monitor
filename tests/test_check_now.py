@@ -180,4 +180,6 @@ def test_check_command_is_registered(settings: Settings) -> None:
     bot = Bot()
     asyncio.run(register_admin_commands(bot, settings))
     check = [c for c in bot.commands if c.command == "check"]
-    assert check and check[0].description == "Проверить новости сейчас"
+    assert check and "прямо сейчас" in check[0].description
+    names = [c.command for c in bot.commands]
+    assert "menu" in names and "help" in names

@@ -36,6 +36,7 @@ from news_monitor.timeutil import LOCAL_TZ
 from news_monitor.telegram.publisher import ChannelPublisher
 from news_monitor.telegram.admin_ui import PendingInputStore
 from news_monitor.telegram.sender import AdminCardSender
+from news_monitor.telegram.main_menu import MainMenuService
 from news_monitor.telegram.moderators_admin import ModeratorsAdminService
 from news_monitor.telegram.settings_admin import SettingsAdminService
 from news_monitor.telegram.sources_admin import ApplyResult, SourceAdminService
@@ -62,6 +63,7 @@ class Application:
     source_admin: SourceAdminService | None = None
     settings_admin: SettingsAdminService | None = None
     moderators_admin: ModeratorsAdminService | None = None
+    main_menu: MainMenuService | None = None
 
     def build_pipeline(self, source: SourceConfig) -> NewsPipeline:
         """Create the pipeline of one source with the shared components."""
@@ -235,6 +237,12 @@ async def build_application(settings: Settings | None = None) -> Application:
         pending=pending_inputs,
         checker=application.scheduler.run_sources_now,
     )
+    application.main_menu = MainMenuService(
+        settings=settings,
+        pending=pending_inputs,
+        sources_store=application.sources_store,
+        check_now=application.settings_admin.trigger_check,
+    )
     application.moderators_admin = ModeratorsAdminService(
         access=access,
         store=runtime_store,
@@ -242,6 +250,7 @@ async def build_application(settings: Settings | None = None) -> Application:
         bot=bot,
         settings=settings,
         pending=pending_inputs,
+        menu_provider=application.main_menu.menu_reply,
     )
 
     applied = application.reload_sources()
@@ -308,6 +317,7 @@ async def run() -> None:
         application.settings_admin,
         application.access,
         application.moderators_admin,
+        application.main_menu,
     )
 
     await register_admin_commands(bot, settings)

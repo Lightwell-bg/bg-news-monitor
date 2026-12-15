@@ -96,15 +96,15 @@ class ActionResult:
 MESSAGES: dict[ActionOutcome, str] = {
     ActionOutcome.DENIED: "Недостаточно прав для этого действия.",
     ActionOutcome.NOT_FOUND: "Новость не найдена.",
-    ActionOutcome.ALREADY_HANDLED: "Новость уже обработана.",
+    ActionOutcome.ALREADY_HANDLED: "Новость уже обработана: кто-то решил раньше. Повторно нажимать не нужно.",
     ActionOutcome.PUBLISHED: "Опубликовано в канале.",
     ActionOutcome.PUBLISHED_DRY_RUN: "Черновой режим: публикация подготовлена, но не отправлена.",
-    ActionOutcome.REJECTED: "Отклонено.",
-    ActionOutcome.PUBLICATION_FAILED: "Публикация не удалась, статус сохранён.",
+    ActionOutcome.REJECTED: "Отклонено: в канал не пойдёт.",
+    ActionOutcome.PUBLICATION_FAILED: "Не удалось опубликовать в канал. Проверьте, что бот добавлен в канал администратором.",
     # SCHEDULED has no fixed text: the message carries the computed time.
     ActionOutcome.UNSCHEDULED: "Публикация отменена, новость снова ждёт решения.",
-    ActionOutcome.REGENERATED: "Черновик обновлён.",
-    ActionOutcome.REGENERATION_FAILED: "Не удалось обновить черновик.",
+    ActionOutcome.REGENERATED: "Готово: ИИ заново написал заголовок и текст.",
+    ActionOutcome.REGENERATION_FAILED: "Не удалось обновить текст, остался прежний. Попробуйте ещё раз позже.",
     ActionOutcome.UNKNOWN_ACTION: "Неизвестное действие.",
 }
 
@@ -256,7 +256,7 @@ class ModerationService:
 
         minutes = max(1, round(delay_seconds / 60))
         message = (
-            f"Публикация запланирована на {format_local_time(scheduled_at)} "
+            f"Одобрено: выйдет в канал в {format_local_time(scheduled_at)} "
             f"(через {minutes} мин)."
         )
         return ActionResult(

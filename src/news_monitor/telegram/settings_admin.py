@@ -39,8 +39,6 @@ from news_monitor.telegram.admin_ui import (
     NOTICE_LIMIT,
     SETTINGS_OPEN_ACTION,
     SETTINGS_PREFIX,
-    SOURCES_LIST_ACTION,
-    SOURCES_PREFIX,
     TOO_LONG_MESSAGE,
     AdminReply,
     PendingInputFilter,
@@ -53,6 +51,7 @@ from news_monitor.telegram.admin_ui import (
     encode_callback,
     invalid_button_reply,
     keyboard_of,
+    menu_button,
     send_reply,
 )
 from news_monitor.telegram.filters import AdminOnly
@@ -72,7 +71,9 @@ ACTION_CHECK = "chk"
 #: Global pause between two manual checks of all sources, in seconds.
 CHECK_COOLDOWN_SECONDS = 120.0
 
-NO_SOURCES_MESSAGE = "Нет включённых источников."
+NO_SOURCES_MESSAGE = (
+    "Нет включённых источников: проверять нечего. Включите хотя бы один в «Источники»."
+)
 
 #: Kinds of step-by-step input owned by this panel.
 INPUT_THRESHOLD = "threshold"
@@ -111,15 +112,21 @@ def render_settings(threshold: int, delay_max: int) -> str:
         [
             "⚙️ <b>Настройки</b>",
             "",
-            f"Порог важности: <b>{threshold}</b> "
-            f"({MIN_IMPORTANCE_THRESHOLD}–{MAX_IMPORTANCE_THRESHOLD})",
-            "Новость попадает в карточку на модерацию только при оценке "
-            "не ниже порога.",
+            f"🎯 <b>Порог важности: {threshold}</b> "
+            f"(можно от {MIN_IMPORTANCE_THRESHOLD} до {MAX_IMPORTANCE_THRESHOLD})",
+            "ИИ оценивает каждую новость от 0 до 100. Карточка приходит на "
+            "модерацию, только если оценка не ниже порога.",
+            "• Порог выше — карточек меньше, зато только самые важные.",
+            "• Порог ниже — карточек больше, среди них больше мелочей.",
             "",
-            f"Задержка публикации: случайно от {MIN_PUBLISH_DELAY_MINUTES} "
-            f"до <b>{delay_max}</b> мин",
-            "После «Одобрить» новость выходит в случайное время в этом "
-            "интервале; «Сразу» публикует без задержки.",
+            f"⏱ <b>Задержка публикации: от {MIN_PUBLISH_DELAY_MINUTES} "
+            f"до {delay_max} мин</b>",
+            "После «Одобрить» новость выходит в канал в случайный момент "
+            "внутри этого окна. «Сразу» публикует без ожидания.",
+            "• Максимум больше — публикации растянуты по времени.",
+            "• Максимум меньше — новости выходят быстрее.",
+            "",
+            "Нажмите на кнопку со значением, чтобы применить его сразу.",
         ]
     )
 
@@ -130,9 +137,11 @@ def render_delay_prompt(delay_max: int) -> str:
         [
             "⚙️ <b>Настройки</b>",
             "",
-            f"Текущая максимальная задержка: <b>{delay_max}</b> мин.",
-            f"Отправьте новое значение от {MIN_PUBLISH_DELAY_MINUTES} "
-            f"до {MAX_PUBLISH_DELAY_MINUTES} минут одним сообщением.",
+            f"⏱ Сейчас новость выходит через случайное время от "
+            f"{MIN_PUBLISH_DELAY_MINUTES} до <b>{delay_max}</b> мин после «Одобрить».",
+            f"Отправьте новый максимум в минутах — число от "
+            f"{MIN_PUBLISH_DELAY_MINUTES} до {MAX_PUBLISH_DELAY_MINUTES} "
+            "одним сообщением. Например: 30",
         ]
     )
 
@@ -143,23 +152,28 @@ def render_threshold_prompt(threshold: int) -> str:
         [
             "⚙️ <b>Настройки</b>",
             "",
-            f"Текущий порог важности: <b>{threshold}</b>.",
-            f"Отправьте новое значение от {MIN_IMPORTANCE_THRESHOLD} "
-            f"до {MAX_IMPORTANCE_THRESHOLD} одним сообщением.",
+            f"🎯 Сейчас порог важности: <b>{threshold}</b>. Чем выше число, "
+            "тем меньше карточек приходит.",
+            f"Отправьте новый порог — число от {MIN_IMPORTANCE_THRESHOLD} до "
+            f"{MAX_IMPORTANCE_THRESHOLD} одним сообщением. Например: 60",
         ]
     )
 
 
 def settings_keyboard(threshold: int, delay_max: int) -> InlineKeyboardMarkup:
     """Buttons that change the threshold and the delay without typing anything."""
-    steps: list[InlineKeyboardButton | None] = []
+    lower: list[InlineKeyboardButton | None] = []
+    higher: list[InlineKeyboardButton | None] = []
     for offset in THRESHOLD_STEPS:
         target = min(MAX_IMPORTANCE_THRESHOLD, max(MIN_IMPORTANCE_THRESHOLD, threshold + offset))
         if target == threshold:
             continue
-        sign = "➖" if offset < 0 else "➕"
-        steps.append(_button(f"{sign} {target}", ACTION_THRESHOLD, target))
-    delay_steps: list[InlineKeyboardButton | None] = []
+        if offset < 0:
+            lower.append(_button(f"🎯 Порог {target} · больше новостей", ACTION_THRESHOLD, target))
+        else:
+            higher.append(_button(f"🎯 Порог {target} · строже", ACTION_THRESHOLD, target))
+    delay_lower: list[InlineKeyboardButton | None] = []
+    delay_higher: list[InlineKeyboardButton | None] = []
     for offset in DELAY_STEPS:
         target = min(
             MAX_PUBLISH_DELAY_MINUTES,
@@ -167,17 +181,20 @@ def settings_keyboard(threshold: int, delay_max: int) -> InlineKeyboardMarkup:
         )
         if target == delay_max:
             continue
-        sign = "➖" if offset < 0 else "➕"
-        delay_steps.append(_button(f"⏱ {sign} {target} мин", ACTION_DELAY, target))
+        item = _button(f"⏱ До {target} мин", ACTION_DELAY, target)
+        (delay_lower if offset < 0 else delay_higher).append(item)
+    # One button per row for the long threshold labels keeps them readable on a phone.
     return keyboard_of(
         [_button("🔄 Проверить новости сейчас", ACTION_CHECK)],
-        steps,
-        [_button("✏️ Ввести значение", ACTION_THRESHOLD_INPUT)],
-        delay_steps,
-        [_button("✏️ Ввести задержку", ACTION_DELAY_INPUT)],
+        *([item] for item in lower),
+        *([item] for item in higher),
+        [_button("✏️ Ввести порог вручную", ACTION_THRESHOLD_INPUT)],
+        delay_lower,
+        delay_higher,
+        [_button("✏️ Ввести задержку вручную", ACTION_DELAY_INPUT)],
         [button(MODERATORS_PREFIX, "👥 Модераторы", MODERATORS_OPEN_ACTION)],
         [
-            button(SOURCES_PREFIX, "⬅ К источникам", SOURCES_LIST_ACTION),
+            menu_button(),
             _button("\U0001f504 Обновить", ACTION_OPEN),
         ],
     )
@@ -250,8 +267,9 @@ class SettingsAdminService:
         self._last_check = now
         logger.info("manual check started for %s sources", count)
         return (
-            f"Проверка запущена по {count} источникам. Новые карточки придут сюда "
-            "в течение нескольких минут. Если новых новостей нет, сообщений не будет."
+            f"Проверка запущена по {count} источникам. Если найдётся что-то важное, "
+            "карточки придут сюда через несколько минут; если ничего нового нет, "
+            "сообщений не будет."
         )
 
     def execute_callback(self, *, data: str | None, user_id: int | None) -> AdminReply:
@@ -291,14 +309,14 @@ class SettingsAdminService:
             return AdminReply(
                 text=render_threshold_prompt(self.threshold),
                 keyboard=cancel_keyboard(),
-                notice="Жду значение.",
+                notice="Жду число: отправьте его сообщением.",
             )
         if action == ACTION_DELAY_INPUT:
             self._pending.start(user_id, INPUT_DELAY)
             return AdminReply(
                 text=render_delay_prompt(self.delay_max),
                 keyboard=cancel_keyboard(),
-                notice="Жду значение.",
+                notice="Жду число: отправьте его сообщением.",
             )
         if action == ACTION_THRESHOLD and parts:
             return self.set_threshold(parts[0])
@@ -366,13 +384,12 @@ class SettingsAdminService:
         self._settings.importance_threshold = saved
         logger.info("importance threshold changed to %s", saved)
         delay = self.delay_max
-        text = (
-            f"{render_settings(saved, delay)}\n\nПорог важности: {saved}\n{SAVED_MESSAGE}"
-        )
+        change = f"Порог важности теперь {saved}: карточки приходят при оценке {saved} и выше."
+        text = f"{render_settings(saved, delay)}\n\n✅ {change}\n{SAVED_MESSAGE}"
         return AdminReply(
             text=text,
             keyboard=settings_keyboard(saved, delay),
-            notice=f"Порог важности: {saved}",
+            notice=change,
         )
 
     def set_delay(self, value: str | int) -> AdminReply:
@@ -381,14 +398,15 @@ class SettingsAdminService:
         self._settings.publish_delay_max_minutes = saved
         logger.info("publication delay maximum changed to %s minutes", saved)
         threshold = self.threshold
-        text = (
-            f"{render_settings(threshold, saved)}\n\n"
-            f"Максимальная задержка: {saved} мин\n{SAVED_MESSAGE}"
+        change = (
+            f"Теперь одобренная новость выходит через случайное время "
+            f"от {MIN_PUBLISH_DELAY_MINUTES} до {saved} мин."
         )
+        text = f"{render_settings(threshold, saved)}\n\n✅ {change}\n{SAVED_MESSAGE}"
         return AdminReply(
             text=text,
             keyboard=settings_keyboard(threshold, saved),
-            notice=f"Максимальная задержка: {saved} мин",
+            notice=change,
         )
 
     # -------------------------------------------------------------- private
@@ -396,15 +414,18 @@ class SettingsAdminService:
     def _prompt_again(self, problem: str, kind: str = INPUT_THRESHOLD) -> AdminReply:
         if kind == INPUT_DELAY:
             low, high, unit = MIN_PUBLISH_DELAY_MINUTES, MAX_PUBLISH_DELAY_MINUTES, " минут"
+            example = "30"
         else:
             low, high, unit = MIN_IMPORTANCE_THRESHOLD, MAX_IMPORTANCE_THRESHOLD, ""
+            example = "60"
         text = "\n".join(
             [
                 "⚙️ <b>Настройки</b>",
                 "",
                 f"⚠️ {problem}",
                 "",
-                f"Отправьте значение от {low} до {high}{unit}.",
+                f"Отправьте одно число от {low} до {high}{unit}. "
+                f"Например: {example}.",
             ]
         )
         return AdminReply(

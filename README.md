@@ -120,16 +120,18 @@ The panel is available only to numeric IDs from `TELEGRAM_ADMIN_IDS` (or `TELEGR
 
 | Command | Action |
 | --- | --- |
+| `/menu` | Main menu: a short "how it works" and buttons to sources, settings, moderators, an immediate check and help (`/start` shows it for administrators too) |
+| `/help` | Plain-words help: what a source, the importance threshold, the publication delay, a moderator and the moderation report mean, plus the command list |
 | `/sources` | Source list: one button per source |
-| `/settings` | Settings screen with the importance threshold |
+| `/settings` | Settings screen: importance threshold and publication delay, each with a hint about what raising or lowering it does |
 | `/moderators` | Moderators and daily report recipients |
 | `/check` | Check all enabled sources now (also the «🔄 Проверить новости сейчас» button in `/settings`; at most once per 2 minutes) |
 
 Everything else is done with buttons; no technical identifiers need to be typed:
 
-- list → source button → card with state, interval, sections and topics;
-- in the card: enable/disable, interval ±5 minutes or «✏️ Интервал», sections, inclusion and exclusion topics;
-- «➕ Добавить раздел/тему» and «✏️ Интервал» start a short dialog: the panel waits for one message and shows a «✖️ Отмена» button. A section is sent as `Name | https://…`;
+- list → source button → card with state, interval, sections and topics; every field has a one-line plain explanation, and every screen has a «🏠 Меню» button;
+- in the card: «🟢 Включить источник» / «⚪ Выключить источник», «🐇 Чаще» / «🐢 Реже» (interval ±5 minutes) or «✏️ Свой интервал», sections, «Интересные темы» and «Нежелательные темы» (hints for the AI, not strict filters). The default English topics are shown in Russian; the stored values are unchanged;
+- «➕ Добавить раздел/тему» and «✏️ Свой интервал» start a short dialog: the panel waits for one message and shows a «✖️ Отмена» button. A section is sent as `Name | https://…`;
 - an unfinished question is dropped by «Отмена», by any other panel button, or by timeout, so a stray message is never taken for an answer;
 - a wrong answer saves nothing: the panel shows the reason and repeats the question.
 
@@ -144,6 +146,8 @@ A card has three actions:
 - «✅ Одобрить (5–N мин)» schedules publication at a random time between 5 and N minutes (N is the maximum delay, 60 by default). The card gets a line «⏰ Публикация в HH:MM (София)» and the buttons «⚡ Опубликовать сейчас» and «↩️ Отменить»;
 - «⚡ Сразу» publishes without delay;
 - «↩️ Отменить» on a scheduled card returns the news to awaiting a decision with all the original buttons.
+
+Each moderation card is labelled («Оценка важности», «Почему такая оценка», «Заголовок для канала», «Оригинальный заголовок», «Текст поста») and ends with a short legend «Что значат кнопки» listing exactly the buttons that card has for the recipient (administrator, moderator or a scheduled card). When the draft is so long that the legend would not fit into Telegram's 4096 characters, the legend is dropped and the draft is never truncated. The channel post is not affected.
 
 N is changed in «⚙️ Настройки»: ➖/➕ buttons (±10, ±30 minutes) or «✏️ Ввести задержку». Allowed range is 5 to 1440 minutes; the value is applied at once and saved to `config/runtime.yaml`. The default comes from `PUBLISH_DELAY_MAX_MINUTES` (60 by default, range 5–1440).
 
@@ -170,9 +174,9 @@ How to assign:
 2. Press «➕ Добавить» and pick the person in one of three ways: the «👤 Выбрать пользователя» button at the bottom of the screen, a numeric Telegram ID sent as a message, or a message forwarded from that person. If the person hides their account, ask them to send `/start` to the bot: it shows their ID.
 3. The new moderator must open the bot once and press «Запустить» (Start), otherwise Telegram does not let the bot write to them first. Any stranger who sends `/start` only sees their own ID.
 
-To remove: `/moderators` → «🗑 Name» → «Да, удалить». At most 50 moderators. An administrator cannot be a moderator: they already have every right.
+To remove: `/moderators` → «🗑 Убрать: Name» → «Да, удалить». At most 50 moderators. An administrator cannot be a moderator: they already have every right.
 
-Daily report: every day at `DAILY_REPORT_TIME` (format `HH:MM`, default `09:00`, Europe/Sofia time) the chosen administrators receive a report for the previous day: how many items were approved, rejected, cancelled and who made the decisions. Recipients are chosen in the bot: `/moderators` → «📊 Отчёт» (by default only the owner, the first ID in `TELEGRAM_ADMIN_IDS`, receives it; the list is stored in `config/runtime.yaml`). The «📨 Прислать сводку за сегодня» button sends the report to the person who pressed it only. Moderators are stored in the database and survive a restart.
+Daily report: every day at `DAILY_REPORT_TIME` (format `HH:MM`, default `09:00`, Europe/Sofia time) the chosen administrators receive a report for the previous day: how many items were approved, rejected, cancelled and who made the decisions. Recipients are chosen in the bot: `/moderators` → «📊 Отчёт о модерации» (by default only the owner, the first ID in `TELEGRAM_ADMIN_IDS`, receives it; the list is stored in `config/runtime.yaml`). The «📨 Прислать отчёт за сегодня мне» button sends the report to the person who pressed it only. Moderators are stored in the database and survive a restart.
 
 ## Deploying to a VPS with Docker
 

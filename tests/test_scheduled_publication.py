@@ -242,7 +242,7 @@ async def test_approve_schedules_within_the_window(repository, fake_bot, setting
 
     assert result.outcome is ActionOutcome.SCHEDULED
     assert result.changed
-    assert result.message.startswith("Публикация запланирована на ")
+    assert result.message.startswith("Одобрено: выйдет в канал в ")
     assert fake_bot.sent == []
     stored = await repository.get(item.id)
     assert stored.status_enum is NewsStatus.SCHEDULED

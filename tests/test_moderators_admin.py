@@ -179,10 +179,10 @@ async def test_main_screen_buttons(service, access):
     await access.add_moderator(MODERATOR_ID, "Пётр <b>", ADMIN_ID)
     reply = await service.execute_command(user_id=ADMIN_ID)
     texts = _texts(reply.keyboard)
-    assert texts[0] == "➕ Добавить"
-    assert "🗑 Пётр <b>" in texts
-    assert "📊 Отчёт" in texts
-    assert texts[-1] == "⬅ К настройкам"
+    assert texts[0] == "➕ Добавить модератора"
+    assert "🗑 Убрать: Пётр <b>" in texts
+    assert "📊 Отчёт о модерации" in texts
+    assert "🏠 Меню" in texts
     assert "Пётр &lt;b&gt;" in reply.text
 
 
@@ -499,11 +499,11 @@ async def test_report_screen_default_owner(service, settings):
     reply = await service.execute_callback(
         data=build_callback_data(ACTION_REPORT), user_id=ADMIN_ID
     )
-    assert "каждый день в 09:00 (время София)" in reply.text
+    assert "Каждый день в 09:00 (время София)" in reply.text
     texts = _texts(reply.keyboard)
     assert "✅ Владелец Иван (владелец)" in texts
     assert "⬜ Мария" in texts
-    assert "📨 Прислать сводку за сегодня" in texts
+    assert "📨 Прислать отчёт за сегодня мне" in texts
     assert "⬅ К модераторам" in texts
 
 
@@ -550,7 +550,7 @@ async def test_send_today_goes_only_to_presser(service, bot, repository):
     reply = await service.execute_callback(
         data=build_callback_data(ACTION_TODAY), user_id=SECOND_ADMIN_ID
     )
-    assert "отправлена" in reply.notice
+    assert "отправлен" in reply.notice
     assert [m.chat_id for m in bot.sent] == [SECOND_ADMIN_ID]
     assert "21.10.2026" in bot.sent[0].text
 
@@ -572,10 +572,14 @@ async def test_non_admin_cannot_toggle_or_send(service, bot, store, settings):
 async def test_start_texts_for_three_roles(service, access):
     await access.add_moderator(MODERATOR_ID, "", ADMIN_ID)
     admin_text = service.start_text(ADMIN_ID)
-    assert admin_text.startswith("Вы администратор. Команды: /sources, /settings, /moderators")
+    assert admin_text.startswith("Вы администратор.")
+    assert "Главное меню" in admin_text
     assert f"<code>{ADMIN_ID}</code>" in admin_text
     moderator_text = service.start_text(MODERATOR_ID)
-    assert moderator_text.startswith("Вы модератор.")
+    assert moderator_text.startswith("Вы модератор")
+    assert "Одобрить" in moderator_text and "Отклонить" in moderator_text
+    assert "Настройки бота вам недоступны" in moderator_text
+    assert "/sources" not in moderator_text
     assert f"<code>{MODERATOR_ID}</code>" in moderator_text
     stranger = service.start_text(STRANGER_ID)
     assert f"<code>{STRANGER_ID}</code>" in stranger

@@ -138,7 +138,8 @@ def test_a_section_is_added_without_typing_a_source_id(
     sources: SourceAdminService, sources_file: Path
 ) -> None:
     prompt = _press(sources, ACTION_SECTION_ADD, "flagman")
-    assert "Название" in prompt.text
+    assert "название" in prompt.text.lower()
+    assert "Новости Бургаса | https://www.flagman.bg/" in prompt.text
     assert sources.has_pending_input(ADMIN_ID) is True
 
     saved = _say(sources, NEW_SECTION)
@@ -209,7 +210,7 @@ def test_a_section_without_a_url_keeps_the_question_open(
     reply = _say(sources, "Просто название")
 
     assert reply.alert is True
-    assert "Название" in reply.text
+    assert "название" in reply.text.lower()
     assert sources_file.read_bytes() == before
     assert sources.has_pending_input(ADMIN_ID) is True
 
@@ -380,7 +381,8 @@ def test_the_two_panels_link_to_each_other(
     settings_screen = panel.show_settings()
 
     assert settings_callback(SETTINGS_OPEN) in _payloads(listing)
-    assert build_callback_data(ACTION_LIST) in _payloads(settings_screen)
+    # The settings screen leads back to the main menu, which links to the sources.
+    assert "menu:open" in _payloads(settings_screen)
 
 
 # ---------------------------------------------------------- settings screen
@@ -496,14 +498,14 @@ def test_the_step_buttons_stay_inside_the_allowed_range(
     settings.importance_threshold = 100
     labels = _labels(panel.show_settings())
 
-    assert "➕ 100" not in labels
-    assert "➖ 90" in labels
+    assert not any(label.startswith("🎯 Порог 100") for label in labels)
+    assert "🎯 Порог 90 · больше новостей" in labels
 
     settings.importance_threshold = 0
     labels = _labels(panel.show_settings())
 
-    assert "➖ 0" not in labels
-    assert "➕ 10" in labels
+    assert not any(label.startswith("🎯 Порог 0 ") for label in labels)
+    assert "🎯 Порог 10 · строже" in labels
 
 
 @pytest.mark.parametrize("data", ["", None, "garbage", "cfg", "cfg:unknown", "src:list"])

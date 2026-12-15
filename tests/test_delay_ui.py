@@ -173,7 +173,7 @@ async def test_approve_edits_the_card_into_a_scheduled_one(
     await handle_moderation_callback(callback, _service(repository, fake_bot, settings))
 
     assert fake_bot.messages_to(CHANNEL_ID) == []
-    assert callback.answers and "запланирована" in callback.answers[0][0]
+    assert callback.answers and "выйдет в канал" in callback.answers[0][0]
     text, kwargs = callback.message.edits[0]
     assert "⏰ Публикация в" in text
     assert _callbacks_of(kwargs["reply_markup"]) == _callbacks_of(
@@ -244,14 +244,14 @@ def _reply_labels(reply) -> list[str]:
 def test_settings_screen_shows_the_delay(panel) -> None:
     reply = panel.execute_command(user_id=ADMIN_ID)
 
-    assert "Задержка публикации: случайно от 5 до <b>60</b> мин" in reply.text
-    assert "«Сразу» публикует без задержки" in reply.text
+    assert "Задержка публикации: от 5 до 60 мин" in reply.text
+    assert "«Сразу» публикует без ожидания" in reply.text
     labels = _reply_labels(reply)
-    assert "⏱ ➖ 30 мин" in labels
-    assert "⏱ ➖ 50 мин" in labels
-    assert "⏱ ➕ 70 мин" in labels
-    assert "⏱ ➕ 90 мин" in labels
-    assert "✏️ Ввести задержку" in labels
+    assert "⏱ До 30 мин" in labels
+    assert "⏱ До 50 мин" in labels
+    assert "⏱ До 70 мин" in labels
+    assert "⏱ До 90 мин" in labels
+    assert "✏️ Ввести задержку вручную" in labels
 
 
 def test_delay_button_saves_and_applies(panel, settings, runtime_file) -> None:
@@ -259,28 +259,32 @@ def test_delay_button_saves_and_applies(panel, settings, runtime_file) -> None:
 
     assert settings.publish_delay_max_minutes == 90
     assert RuntimeSettingsStore(runtime_file).load()["publish_delay_max_minutes"] == 90
-    assert "<b>90</b>" in reply.text
+    assert "Задержка публикации: от 5 до 90 мин" in reply.text
+    assert "от 5 до 90 мин" in reply.notice
 
 
 def test_delay_steps_are_clamped(panel, settings) -> None:
     settings.publish_delay_max_minutes = 5
     labels = _reply_labels(panel.show_settings())
-    assert not any(label.startswith("⏱ ➖") for label in labels)
-    assert "⏱ ➕ 15 мин" in labels
+    assert "⏱ До 15 мин" in labels
+    assert "⏱ До 35 мин" in labels
+    assert not any(label.startswith("⏱ До 5 ") for label in labels)
 
     settings.publish_delay_max_minutes = 1440
     labels = _reply_labels(panel.show_settings())
-    assert not any(label.startswith("⏱ ➕") for label in labels)
-    assert "⏱ ➖ 1410 мин" in labels
+    assert "⏱ До 1410 мин" in labels
+    assert not any(label.startswith("⏱ До 1440 ") for label in labels)
+    assert not any(label.startswith("⏱ До 1450") for label in labels)
 
     settings.publish_delay_max_minutes = 20
     labels = _reply_labels(panel.show_settings())
-    assert "⏱ ➖ 5 мин" in labels  # 20 - 30 clamps to the minimum
+    assert "⏱ До 5 мин" in labels  # 20 - 30 clamps to the minimum
 
 
 def test_delay_is_changed_by_a_message(panel, settings, runtime_file) -> None:
     prompt = _delay_press(panel, ACTION_DELAY_INPUT)
-    assert "Текущая максимальная задержка" in prompt.text
+    assert "<b>60</b>" in prompt.text
+    assert "Например" in prompt.text
     assert panel.has_pending_input(ADMIN_ID) is True
 
     panel.execute_input(text="45", user_id=ADMIN_ID)

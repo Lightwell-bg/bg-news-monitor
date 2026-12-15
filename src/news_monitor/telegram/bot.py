@@ -27,6 +27,10 @@ from news_monitor.storage.models import (
 from news_monitor.storage.repository import NewsRepository
 from news_monitor.telegram.access import AccessControl
 from news_monitor.telegram.card import (
+    ROLE_ADMIN,
+    ROLE_MODERATOR,
+    STATUS_LINE_RESERVE,
+    _visible_length,
     build_keyboard,
     build_moderator_keyboard,
     build_scheduled_keyboard,
@@ -40,6 +44,7 @@ from news_monitor.telegram.moderators_admin import (
     ModeratorsAdminService,
     build_moderators_router,
 )
+from news_monitor.telegram.main_menu import MainMenuService, build_menu_router
 from news_monitor.telegram.settings_admin import SettingsAdminService, build_settings_router
 from news_monitor.telegram.sources_admin import SourceAdminService, build_sources_router
 
@@ -72,6 +77,17 @@ _EVENT_STATUSES: dict[str, frozenset[NewsStatus]] = {
     EVENT_REJECT: frozenset({NewsStatus.REJECTED_BY_ADMIN}),
     EVENT_CANCEL: frozenset({NewsStatus.AWAITING_APPROVAL}),
 }
+
+
+def _role_of(chat_id: int | None, access: AccessControl | None) -> str | None:
+    """Role of a chat for the button legend of a card, None when unknown."""
+    if access is None or chat_id is None:
+        return None
+    if access.is_admin(chat_id):
+        return ROLE_ADMIN
+    if access.is_moderator(chat_id):
+        return ROLE_MODERATOR
+    return None
 
 
 def _keyboard_for_chat(
@@ -126,21 +142,45 @@ async def refresh_item_cards(
     else:
         copies = []
 
-    text = render_admin_card(item)
-    if status_line:
-        text = f"{text}\n\n{status_line}"
     for chat_id, message_id in copies:
+        # Reserve the real status line length so card + status line always fits.
+        reserve = (
+            max(STATUS_LINE_RESERVE, _visible_length(status_line) + 2)
+            if status_line
+            else STATUS_LINE_RESERVE
+        )
+        text = render_admin_card(
+            item,
+            role=_role_of(chat_id, access),
+            delay_max_minutes=delay_max,
+            reserve=reserve,
+        )
+        if status_line:
+            text = f"{text}\n\n{status_line}"
+        keyboard = _keyboard_for_chat(chat_id, item, access, delay_max)
         try:
             await bot.edit_message_text(
                 text=text,
                 chat_id=chat_id,
                 message_id=message_id,
                 parse_mode="HTML",
-                reply_markup=_keyboard_for_chat(chat_id, item, access, delay_max),
+                reply_markup=keyboard,
                 disable_web_page_preview=True,
             )
         except Exception as exc:  # noqa: BLE001 - one failed copy must not stop the rest
             logger.warning("cannot refresh card %s: %s", item.id, type(exc).__name__)
+            # The text edit failed: at least sync the buttons (stale ones are
+            # removed when the status no longer has any). Single attempt only.
+            try:
+                await bot.edit_message_reply_markup(
+                    chat_id=chat_id, message_id=message_id, reply_markup=keyboard
+                )
+            except Exception as markup_exc:  # noqa: BLE001
+                logger.warning(
+                    "cannot refresh card buttons %s: %s",
+                    item.id,
+                    type(markup_exc).__name__,
+                )
     return copies
 
 
@@ -208,7 +248,11 @@ async def handle_moderation_callback(
         return
 
     if keyboard is not None and item is not None:
-        text = render_admin_card(item)
+        text = render_admin_card(
+            item,
+            role=_role_of(user_id, service.access),
+            delay_max_minutes=service.publish_delay_max_minutes,
+        )
         if status_line:
             text = f"{text}\n\n{status_line}"
         try:
@@ -299,10 +343,12 @@ def create_bot(settings: Settings) -> Bot:
 async def register_admin_commands(bot: Bot, settings: Settings) -> None:
     """Expose the source panel commands only in configured admin chats."""
     commands = [
-        BotCommand(command="sources", description="Источники"),
-        BotCommand(command="settings", description="Настройки"),
-        BotCommand(command="moderators", description="Модераторы"),
-        BotCommand(command="check", description="Проверить новости сейчас"),
+        BotCommand(command="menu", description="Главное меню"),
+        BotCommand(command="help", description="Как всё устроено и что значат настройки"),
+        BotCommand(command="sources", description="Источники новостей: вкл/выкл, частота проверки"),
+        BotCommand(command="settings", description="Порог важности и задержка публикации"),
+        BotCommand(command="moderators", description="Кто ещё может одобрять новости"),
+        BotCommand(command="check", description="Проверить сайты прямо сейчас"),
     ]
     for admin_id in settings.admin_ids:
         try:
@@ -318,14 +364,18 @@ def create_dispatcher(
     settings_admin: SettingsAdminService | None = None,
     access: AccessControl | None = None,
     moderators_admin: ModeratorsAdminService | None = None,
+    main_menu: MainMenuService | None = None,
 ) -> Dispatcher:
     """Create a dispatcher with the admin and moderation routers registered.
 
     The administration routers are included first: each one reacts only to its
     own callback prefix and commands, so every other update still reaches the
-    moderation router below them.
+    moderation router below them. The main menu comes before all of them so
+    /menu and /help work even while a panel waits for a typed value.
     """
     dispatcher = Dispatcher()
+    if main_menu is not None:
+        dispatcher.include_router(build_menu_router(main_menu, settings))
     if source_admin is not None:
         dispatcher.include_router(build_sources_router(source_admin, settings))
     if settings_admin is not None:

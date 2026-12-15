@@ -10,6 +10,8 @@ from news_monitor.storage.models import NewsItem, NewsStatus
 from news_monitor.storage.repository import NewsRepository
 from news_monitor.telegram.access import AccessControl
 from news_monitor.telegram.card import (
+    ROLE_ADMIN,
+    ROLE_MODERATOR,
     build_keyboard,
     build_moderator_keyboard,
     render_admin_card,
@@ -65,22 +67,28 @@ class AdminCardSender:
             logger.error("no administrator configured, card for item %s not sent", item.id)
             return None
 
-        text = render_admin_card(item)
         delay_max = (
             int(self._settings.publish_delay_max_minutes)
             if self._settings is not None
             else None
+        )
+        admin_text = render_admin_card(
+            item, role=ROLE_ADMIN, delay_max_minutes=delay_max
+        )
+        moderator_text = render_admin_card(
+            item, role=ROLE_MODERATOR, delay_max_minutes=delay_max
         )
         admin_keyboard = build_keyboard(item, delay_max_minutes=delay_max)
         moderator_keyboard = build_moderator_keyboard(item, delay_max_minutes=delay_max)
 
         delivered: NewsItem | None = None
         for chat_id in self._recipients():
-            keyboard = admin_keyboard if chat_id in self._admin_ids else moderator_keyboard
+            is_admin = chat_id in self._admin_ids
+            keyboard = admin_keyboard if is_admin else moderator_keyboard
             try:
                 message = await self._sender.send_message(
                     chat_id,
-                    text,
+                    admin_text if is_admin else moderator_text,
                     parse_mode="HTML",
                     reply_markup=keyboard,
                     disable_web_page_preview=True,
